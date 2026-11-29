@@ -7,7 +7,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
-data class ScanHit(val host: String, val port: Int, val name: String, val protocolVersion: Int)
+data class ScanHit(val host: String, val port: Int, val name: String, val protocolVersion: Int, val deviceId: String = "")
 
 /**
  * Fallback discovery for hotspots, where DNS-SD is often blocked: knock on every address of the
@@ -42,7 +42,7 @@ object SubnetScanner {
         hosts
             .map { host ->
                 async(Dispatchers.IO) {
-                    gate.withPermit { probe(host)?.let { ScanHit(host, port, it.deviceName, it.protocolVersion) } }
+                    gate.withPermit { probe(host)?.let { ScanHit(host, port, it.deviceName, it.protocolVersion, it.deviceId) } }
                 }
             }
             .awaitAll()

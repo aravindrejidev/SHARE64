@@ -29,6 +29,11 @@ class AppSettings(context: Context) {
         get() = prefs.getBoolean(KEY_AUTO_ACCEPT, false)
         set(value) { prefs.edit().putBoolean(KEY_AUTO_ACCEPT, value).apply() }
 
+    /** Accept files without asking when they come from a paired device. Off by default. */
+    var autoAcceptTrusted: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_ACCEPT_TRUSTED, false)
+        set(value) { prefs.edit().putBoolean(KEY_AUTO_ACCEPT_TRUSTED, value).apply() }
+
     /** Port the receiver tries first (it falls back to a free one if busy). */
     var port: Int
         get() = prefs.getInt(KEY_PORT, PortRules.DEFAULT).takeIf { it in PortRules.MIN..PortRules.MAX } ?: PortRules.DEFAULT
@@ -77,6 +82,7 @@ class AppSettings(context: Context) {
         const val KEY_SHARING = "sharing_enabled"
         const val KEY_WEB_AUTO = "web_auto_allow"
         const val KEY_AUTO_ACCEPT = "auto_accept"
+        const val KEY_AUTO_ACCEPT_TRUSTED = "auto_accept_trusted"
         const val KEY_PORT = "port"
         const val KEY_TREE = "download_tree_uri"
         const val KEY_THEME = "theme_mode"

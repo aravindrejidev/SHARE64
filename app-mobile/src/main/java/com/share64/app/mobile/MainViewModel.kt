@@ -27,6 +27,8 @@ import com.share64.core.TransferState
 import com.share64.network.ConnectInfo
 import com.share64.network.DeviceIdentity
 import com.share64.network.DiscoveryStatus
+import com.share64.network.PairedDevice
+import com.share64.network.PairedDevices
 import com.share64.network.PeerDevice
 import com.share64.network.QrConnectResult
 import com.share64.network.QrParse
@@ -44,13 +46,15 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-data class IncomingOffer(val id: Long, val fileName: String, val sender: String, val size: String)
+/** [trusted]: the sender is one of our paired devices (its identity was verified when it was paired). */
+data class IncomingOffer(val id: Long, val fileName: String, val sender: String, val size: String, val trusted: Boolean = false)
 
 data class MainUiState(
     val ready: Boolean = false,
@@ -71,6 +75,8 @@ data class MainUiState(
     val activeTransfers: Int = 0,
     /** The text of this device's QR code; null while it cannot be reached (no network, sharing off). */
     val qrPayload: String? = null,
+    /** Ids (see [PeerDevice.identityId]) of the devices this one is paired with. */
+    val pairedIds: Set<String> = emptySet(),
 )
 
 /** A running "share with anyone" session, as the screen shows it. */
@@ -107,6 +113,8 @@ data class SettingsState(
     val deviceName: String,
     val receiveInBackground: Boolean,
     val autoAccept: Boolean,
+    /** Accept files without asking when they come from a paired device. */
+    val autoAcceptTrusted: Boolean,
     /** Port the receiver tries first; the active one is [MainUiState.port]. */
     val port: Int,
     /** Human-readable download folder, e.g. "Downloads/SHARE64". */
@@ -127,12 +135,18 @@ private data class NodeSnapshot(
     val port: Int = 0,
     val peers: List<PeerDevice> = emptyList(),
     val transfers: Map<Long, TransferSnapshot> = emptyMap(),
+    /** The pairing secret inside the QR code on display, or null when no code is shown. */
+    val pairingCode: String? = null,
 )
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val appContext: Application = app
     private val settings = AppSettings(app)
     private val identity = DeviceIdentity(app)
+    private val paired = PairedDevices.get(app)
+
+    /** The devices this one is paired with (Settings lists them, with a way to forget each). */
+    val pairedDevices: StateFlow<List<PairedDevice>> = paired.devices
 
     private val _settings = MutableStateFlow(readSettings())
     val settingsState: StateFlow<SettingsState> = _settings.asStateFlow()
@@ -155,20 +169,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             combine(node.peers, node.transfers, node.discoveryStatus, node.localAddresses, node.listeningPort) {
                     peers, transfers, status, addresses, port ->
                 NodeSnapshot(true, node.identity.displayName, status, addresses, port, peers, transfers)
-            }
+            }.combine(node.pairingCode) { snapshot, code -> snapshot.copy(pairingCode = code) }
         }
     }
 
     val state: StateFlow<MainUiState> = combine(
-        nodeState,
+        nodeState.combine(paired.devices) { node, devices -> node to devices.mapTo(HashSet()) { it.id } },
         pending,
         ShareRuntime.receivedUris,
         ShareRuntime.receivedLocations,
         sharing,
-    ) { node, files, received, locations, sharingOn ->
+    ) { nodeAndPaired, files, received, locations, sharingOn ->
+        val node = nodeAndPaired.first
         val ordered = TransferPresenter.order(node.transfers.values)
         val waiting = ordered.filter { it.state == TransferState.OFFERED }
-            .map { IncomingOffer(it.id, it.name, it.peerName ?: "another device", Formatting.bytes(it.totalBytes)) }
+            .map { IncomingOffer(it.id, it.name, it.peerName ?: "another device", Formatting.bytes(it.totalBytes), it.trusted) }
         val offer = waiting.firstOrNull()
         MainUiState(
             ready = node.ready,
@@ -184,6 +199,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             offers = waiting,
             pendingFiles = files,
             qrPayload = qrPayloadFor(node),
+            pairedIds = nodeAndPaired.second,
             sharingEnabled = sharingOn,
             activeTransfers = ordered.count { it.state == TransferState.ACTIVE || it.state == TransferState.RETRYING },
         )
@@ -280,7 +296,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun qrPayloadFor(node: NodeSnapshot): String? {
         if (!node.ready || node.port <= 0 || node.addresses.isEmpty()) return null
         val me = identity.local()
-        return QrPayload.encode(ConnectInfo(me.id, node.deviceName.ifEmpty { me.displayName }, me.type, node.port, node.addresses))
+        return QrPayload.encode(
+            ConnectInfo(me.id, node.deviceName.ifEmpty { me.displayName }, me.type, node.port, node.addresses, node.pairingCode),
+        )
     }
 
     /** A code came out of the camera. Only the first one counts until the result is dealt with. */
@@ -296,6 +314,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             } else {
                 when (val r = node.connectFromQr(text)) {
                     is QrConnectResult.Connected -> QrUiState.Connected(r.peer)
+                    is QrConnectResult.WrongDevice -> QrUiState.Failed(
+                        "That's not ${r.info.name}",
+                        "A different device answered at that address, so nothing was shared. Ask for a new code and scan again.",
+                    )
                     is QrConnectResult.Unreachable -> QrUiState.Failed(
                         "Couldn't reach ${r.info.name}",
                         "Both devices must be on the same Wi-Fi, or one on the other's hotspot. Then try again.",
@@ -308,6 +330,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     is QrConnectResult.Invalid -> when (r.reason) {
                         QrParse.Reason.NOT_SHARE64 -> QrUiState.Failed("Not a SHARE64 code", "Scan the code shown in SHARE64 on the other device.")
                         QrParse.Reason.NEWER_VERSION -> QrUiState.Failed("Newer SHARE64 code", "Update SHARE64 on this phone, then scan again.")
+                        QrParse.Reason.OLDER_VERSION -> QrUiState.Failed("Old SHARE64 code", "Update SHARE64 on the other device, then scan its new code.")
                         else -> QrUiState.Failed("Damaged code", "Ask the other device to show its code again.")
                     }
                 }
@@ -381,6 +404,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var webLink: WebShareLink? = null
     private var closedLink: WebShareLink? = null
     private var closedAtMs = 0L
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val pairingEvents: Flow<PairedDevice> = ShareRuntime.node.flatMapLatest { it?.newlyPaired ?: emptyFlow() }
+
+    init {
+        // Someone scanned our QR code and proved it: say so.
+        viewModelScope.launch { pairingEvents.collect { postMessage("Paired with ${it.name}") } }
+    }
 
     private fun setWeb(state: WebDownloadUi) {
         _web.value = state
@@ -582,12 +613,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _settings.value = readSettings()
     }
 
+    fun setAutoAcceptTrusted(enabled: Boolean) {
+        settings.autoAcceptTrusted = enabled
+        _settings.value = readSettings()
+        ShareService.restart(appContext)
+    }
+
+    /** Stops trusting a paired device. It can pair again by scanning a code. */
+    fun forgetPaired(id: String) {
+        paired.remove(id)
+    }
+
+    /**
+     * Call with true while this device's own QR code is on screen, false when it goes away. Only while
+     * the code is shown can a scanning device pair with this one.
+     */
+    fun setPairingActive(active: Boolean) {
+        val node = ShareRuntime.node.value ?: return
+        if (active) node.beginPairing() else node.endPairing()
+    }
+
     private fun readSettings(): SettingsState {
         val tree = settings.downloadTreeUri
         return SettingsState(
             deviceName = identity.displayName,
             receiveInBackground = settings.receiveInBackground,
             autoAccept = settings.autoAccept,
+            autoAcceptTrusted = settings.autoAcceptTrusted,
             port = settings.port,
             downloadLabel = DownloadLocations.label(tree),
             customDownloadFolder = tree != null,

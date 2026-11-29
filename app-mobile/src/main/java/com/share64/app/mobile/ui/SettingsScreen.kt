@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
@@ -18,6 +19,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -35,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.share64.app.core.AppInfo
@@ -46,6 +49,7 @@ import com.share64.app.core.UpdateText
 import com.share64.app.core.isActionable
 import com.share64.app.core.ThemeMode
 import com.share64.app.mobile.MainViewModel
+import com.share64.network.PairedDevice
 import com.share64.network.PeerTxt
 
 /** Full-screen settings: big title, then colour-accented groups of rounded rows. */
@@ -59,6 +63,8 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onOpenAbout: () -> Uni
     val dynamicSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val context = LocalContext.current
     val appBuild = remember { AppInfo.read(context) }
+    val paired by vm.pairedDevices.collectAsStateWithLifecycle()
+    var showPaired by remember { mutableStateOf(false) }
 
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) vm.setDownloadFolder(uri)
@@ -102,7 +108,7 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onOpenAbout: () -> Uni
             item {
                 val active = ui.port
                 SettingRow(
-                    index = 0, count = 4, accent = 1,
+                    index = 0, count = 6, accent = 1,
                     icon = ShareIcons.Lan,
                     title = "Port",
                     subtitle = if (active > 0 && active != settings.port) "${settings.port} (in use: $active)" else settings.port.toString(),
@@ -111,7 +117,7 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onOpenAbout: () -> Uni
             }
             item {
                 SettingRow(
-                    index = 1, count = 4, accent = 1,
+                    index = 1, count = 6, accent = 1,
                     icon = Icons.Default.Settings,
                     title = "Keep receiving in background",
                     subtitle = "Stay visible to other devices while SHARE64 is closed",
@@ -121,7 +127,7 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onOpenAbout: () -> Uni
             }
             item {
                 SettingRow(
-                    index = 2, count = 4, accent = 1,
+                    index = 2, count = 6, accent = 1,
                     icon = Icons.Default.Settings,
                     title = "Accept files automatically",
                     subtitle = "Anyone on your Wi-Fi can send you files without asking. Leave off unless you trust the network.",
@@ -131,7 +137,27 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onOpenAbout: () -> Uni
             }
             item {
                 SettingRow(
-                    index = 3, count = 4, accent = 1,
+                    index = 3, count = 6, accent = 1,
+                    icon = Icons.Default.CheckCircle,
+                    title = "Accept from paired devices",
+                    subtitle = "Files from devices you paired by scanning a QR code arrive without asking.",
+                    onClick = { vm.setAutoAcceptTrusted(!settings.autoAcceptTrusted) },
+                    trailing = { Switch(checked = settings.autoAcceptTrusted, onCheckedChange = null) },
+                )
+            }
+            item {
+                SettingRow(
+                    index = 4, count = 6, accent = 1,
+                    icon = Icons.Default.Person,
+                    title = "Paired devices",
+                    subtitle = if (paired.isEmpty()) "None yet. Scan another device's QR code to pair."
+                    else paired.joinToString(", ") { it.name },
+                    onClick = if (paired.isEmpty()) null else ({ showPaired = true }),
+                )
+            }
+            item {
+                SettingRow(
+                    index = 5, count = 6, accent = 1,
                     icon = ShareIcons.Lan,
                     title = "Your address",
                     subtitle = if (ui.addresses.isEmpty()) "Not connected to a network"
@@ -273,6 +299,14 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onOpenAbout: () -> Uni
         }
     }
 
+    if (showPaired) {
+        PairedDevicesDialog(
+            devices = paired,
+            onForget = vm::forgetPaired,
+            onDismiss = { showPaired = false },
+        )
+    }
+
     if (editName) {
         TextInputDialog(
             title = "Device name",
@@ -311,6 +345,44 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onOpenAbout: () -> Uni
             onDismiss = { editPort = false },
         )
     }
+}
+
+/** The devices this one is paired with, each with a Forget button. */
+@Composable
+private fun PairedDevicesDialog(devices: List<PairedDevice>, onForget: (String) -> Unit, onDismiss: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(40.dp),
+        containerColor = scheme.surfaceContainerHigh,
+        title = { Text("Paired devices", style = MaterialTheme.typography.headlineSmall) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (devices.isEmpty()) {
+                    Text("No paired devices.", style = MaterialTheme.typography.bodyLarge)
+                }
+                devices.forEach { d ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(d.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "ID " + d.id.take(8),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
+                        ExpressiveButton(onClick = { onForget(d.id) }, kind = ButtonKind.Tonal) { Text("Forget") }
+                    }
+                }
+                Text(
+                    "A forgotten device asks before sending again. It can pair again by scanning a QR code.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = { ExpressiveButton(onClick = onDismiss) { Text("Done") } },
+    )
 }
 
 /**

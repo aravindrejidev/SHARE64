@@ -1,8 +1,10 @@
 // SHARE64 core engine facade: one Engine = one receiver listener + any number of outgoing transfers.
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "share64/types.h"
 
@@ -10,9 +12,12 @@ namespace s64 {
 
 class Receiver;
 class Sender;
+class SecureContext;
 
 class Engine {
  public:
+  // cfg.identity_private: this device's 32-byte private key (empty = a throwaway identity, for tests).
+  // Throws std::runtime_error if the system has no secure random source.
   Engine(const Config& cfg, EventSink* sink);
   ~Engine();
   Engine(const Engine&) = delete;
@@ -33,6 +38,16 @@ class Engine {
   void respond(uint64_t id, bool accept);  // answer an IncomingOffer
   void cancel(uint64_t id);                // works for both directions
 
+  // ---- identity and trust ----
+  // The id of this device's identity key: 32 hex characters, safe to show and to put in a QR code.
+  std::string device_id() const;
+  // The devices we have paired with (ids as above). Replaces the whole set. Files from these devices can be
+  // accepted automatically (Config::auto_accept_trusted) and are reported with trusted = true.
+  void set_trusted(const std::vector<std::string>& ids);
+  // The pairing code on display (a random 16..64 byte secret that is also in the QR code). A device that
+  // scans the code proves it knows the secret and becomes trusted at once. Empty clears the code.
+  void set_pairing_secret(const std::string& secret);
+
   // The host app tells the engine what the OS says about connectivity.
   //   up = false : the network is gone. Senders wait (without using up retries) until it is back.
   //   up = true  : the network is (back) up. Waiting senders reconnect immediately.
@@ -47,6 +62,7 @@ class Engine {
 
  private:
   Config cfg_;
+  std::unique_ptr<SecureContext> sec_;
   std::unique_ptr<Receiver> rx_;
   std::unique_ptr<Sender> tx_;
 };

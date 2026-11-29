@@ -1,7 +1,10 @@
-// SHARE64 wire protocol v1 (little-endian, raw TCP).
+// SHARE64 wire protocol v2 (little-endian, raw TCP).
+//
+// A connection starts with a three-message authenticated key exchange (Hs1, Hs2, Hs3, see secure.h).
+// Everything after it travels in encrypted records. The frames below are what the records carry.
 //
 // Frame header (16 bytes):  magic u32 | version u8 | type u8 | flags u16 | length u32 | aux u32
-//   Hello/HelloAck   caps u32, device str
+//   Hs1/Hs2/Hs3      handshake messages (the only frames sent in the clear)
 //   Offer            id u64, size u64, chunk u32, mtime_ms i64, name str          (sender -> receiver)
 //   Accept           id u64, resume_chunk u64                                      (receiver -> sender)
 //   Reject / Error   code u32, message str
@@ -19,13 +22,18 @@
 #include "share64/types.h"
 
 namespace s64 {
+
+class Conn;
+
 namespace proto {
 
 constexpr size_t kHeaderSize = 16;
 constexpr size_t kMaxControl = 2048;
 
 enum class Msg : uint8_t {
-  Hello = 1, HelloAck = 2, Offer = 3, Accept = 4, Reject = 5, Chunk = 6, Ack = 7, Done = 8, Error = 9
+  Hello = 1, HelloAck = 2,  // v1 only; kept so a v1 hello can be recognised and answered
+  Offer = 3, Accept = 4, Reject = 5, Chunk = 6, Ack = 7, Done = 8, Error = 9,
+  Hs1 = 0x20, Hs2 = 0x21, Hs3 = 0x22
 };
 
 struct Header {
@@ -49,6 +57,7 @@ class Writer {
     u16(static_cast<uint16_t>(n));
     put(s.data(), n);
   }
+  void raw(const void* p, size_t n) { put(p, n); }
   bool ok() const { return ok_; }
   const uint8_t* data() const { return buf_; }
   uint32_t size() const { return static_cast<uint32_t>(n_); }
@@ -79,6 +88,7 @@ class Reader {
     pos_ += n;
     return s;
   }
+  void raw(void* out, size_t n) { take(out, n); }
   bool ok() const { return ok_; }
   bool at_end() const { return pos_ == n_; }
 
@@ -99,14 +109,13 @@ struct Offer { uint64_t id = 0; uint64_t size = 0; uint32_t chunk = 0; int64_t m
 struct Accept { uint64_t id = 0; uint64_t resume = 0; };
 struct Fault { Err code = Err::Rejected; std::string msg; };
 
-Err send_frame(int fd, Msg type, uint32_t aux, const uint8_t* payload, uint32_t len,
+Err send_frame(Conn& c, Msg type, uint32_t aux, const uint8_t* payload, uint32_t len,
                const std::atomic<bool>& abort);
-Err send_hello(int fd, Msg type, const Hello& h, const std::atomic<bool>& abort);
-Err send_offer(int fd, const Offer& o, const std::atomic<bool>& abort);
-Err send_accept(int fd, const Accept& a, const std::atomic<bool>& abort);
-Err send_fault(int fd, Msg type, Err code, const std::string& msg, const std::atomic<bool>& abort);
-Err send_ack(int fd, uint32_t idx, const std::atomic<bool>& abort);
-Err send_done(int fd, const uint8_t root[kHashLen], const std::atomic<bool>& abort);
+Err send_offer(Conn& c, const Offer& o, const std::atomic<bool>& abort);
+Err send_accept(Conn& c, const Accept& a, const std::atomic<bool>& abort);
+Err send_fault(Conn& c, Msg type, Err code, const std::string& msg, const std::atomic<bool>& abort);
+Err send_ack(Conn& c, uint32_t idx, const std::atomic<bool>& abort);
+Err send_done(Conn& c, const uint8_t root[kHashLen], const std::atomic<bool>& abort);
 
 bool decode_hello(const uint8_t* p, size_t n, Hello& out);
 bool decode_offer(const uint8_t* p, size_t n, Offer& out);
@@ -114,10 +123,10 @@ bool decode_accept(const uint8_t* p, size_t n, Accept& out);
 bool decode_fault(const uint8_t* p, size_t n, Fault& out);
 
 // Reads and validates a header (magic + version).
-Err read_header(int fd, Header& h, const std::atomic<bool>& abort);
+Err read_header(Conn& c, Header& h, const std::atomic<bool>& abort);
 // Reads one control frame of type `want`. A peer Error/Reject frame is returned as its Err code
 // (message in *fault_msg). Payload (<= cap) lands in buf.
-Err read_expect(int fd, Msg want, Header& h, uint8_t* buf, size_t cap, const std::atomic<bool>& abort,
+Err read_expect(Conn& c, Msg want, Header& h, uint8_t* buf, size_t cap, const std::atomic<bool>& abort,
                 std::string* fault_msg);
 
 }  // namespace proto

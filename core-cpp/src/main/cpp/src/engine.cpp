@@ -7,6 +7,7 @@
 
 #include "receiver.h"
 #include "sender.h"
+#include "trust.h"
 
 namespace s64 {
 namespace {
@@ -36,8 +37,18 @@ std::string base_name(const std::string& p) {
 
 }  // namespace
 
+namespace {
+Config without_key(Config c) {
+  c.identity_private.clear();  // the private key lives only in SecureContext, never in copied configs
+  return c;
+}
+}  // namespace
+
 Engine::Engine(const Config& cfg, EventSink* sink)
-    : cfg_(sanitized(cfg)), rx_(new Receiver(cfg_, sink)), tx_(new Sender(cfg_, sink)) {}
+    : cfg_(sanitized(without_key(cfg))),
+      sec_(new SecureContext(cfg.identity_private)),
+      rx_(new Receiver(cfg_, sink, sec_.get())),
+      tx_(new Sender(cfg_, sink, sec_.get())) {}
 
 Engine::~Engine() {
   tx_->cancel_all();
@@ -49,6 +60,12 @@ Err Engine::start_receiver(const std::string& save_dir, uint16_t port, uint16_t*
 }
 
 void Engine::stop_receiver() { rx_->stop(); }
+
+std::string Engine::device_id() const { return sec_->device_id(); }
+
+void Engine::set_trusted(const std::vector<std::string>& ids) { sec_->set_trusted(ids); }
+
+void Engine::set_pairing_secret(const std::string& secret) { sec_->set_pairing_secret(secret); }
 
 uint64_t Engine::send_file(const std::string& host, uint16_t port, const std::string& path,
                            const std::string& display_name, const std::string& peer_key) {

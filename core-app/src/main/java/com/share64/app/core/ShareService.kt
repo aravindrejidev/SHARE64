@@ -127,7 +127,12 @@ class ShareService : Service() {
         scope.launch(Dispatchers.IO) {
             try {
                 val dir = getExternalFilesDir("Received") ?: File(filesDir, "Received")
-                val n = Share64Node(applicationContext, dir, autoAccept = settings.autoAccept, preferredPort = settings.port)
+                val n = Share64Node(
+                    applicationContext, dir,
+                    autoAccept = settings.autoAccept,
+                    autoAcceptTrusted = settings.autoAcceptTrusted,
+                    preferredPort = settings.port,
+                )
                 try {
                     n.start()
                 } catch (e: Exception) {

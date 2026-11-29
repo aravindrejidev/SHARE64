@@ -22,7 +22,11 @@ import kotlinx.coroutines.flow.update
  */
 class TransferEngine(
     deviceName: String,
+    /** This device's 32-byte private key (see [NativeCrypto.generatePrivateKey]). Its hash is the device id. */
+    identity: ByteArray,
     autoAccept: Boolean = false,
+    /** Accept files without asking, but only from paired devices (ignored when [autoAccept] is on). */
+    autoAcceptTrusted: Boolean = false,
     chunkSizeBytes: Int = DEFAULT_CHUNK_SIZE,
     slots: Int = 4,
     workers: Int = 2,
@@ -73,6 +77,15 @@ class TransferEngine(
     /** Devices that contact our receiver: used to add (and reverse-probe) devices we have not met yet. */
     val peerSeen: SharedFlow<SeenPeer> = _peerSeen.asSharedFlow()
 
+    private val _paired = MutableSharedFlow<PairedPeer>(
+        replay = 0,
+        extraBufferCapacity = 16,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+
+    /** Devices that scanned our pairing code and proved it (they are already trusted by the engine). */
+    val paired: SharedFlow<PairedPeer> = _paired.asSharedFlow()
+
     private val _transfers = MutableStateFlow<Map<Long, TransferSnapshot>>(emptyMap())
     val transfers: StateFlow<Map<Long, TransferSnapshot>> = _transfers.asStateFlow()
 
@@ -80,10 +93,26 @@ class TransferEngine(
     /** Port the receiver is listening on, or 0 when stopped. */
     val listeningPort: StateFlow<Int> = _listeningPort.asStateFlow()
 
-    private val handle: Long = nativeCreate(deviceName, chunkSizeBytes, slots, workers, autoAccept)
+    private val handle: Long = nativeCreate(deviceName, chunkSizeBytes, slots, workers, autoAccept, autoAcceptTrusted, identity)
 
     init {
         check(handle != 0L) { "SHARE64 native engine failed to initialise" }
+    }
+
+    /** The id of this device: a hash of its public key, 32 hex characters. Safe to show and to put in a QR code. */
+    val deviceId: String by lazy { openOrThrow { nativeDeviceId(handle) }.orEmpty() }
+
+    /** The ids (see [deviceId]) of the devices we have paired with. Replaces the whole set. */
+    fun setTrusted(ids: Collection<String>) {
+        ifOpen(Unit) { nativeSetTrusted(handle, ids.toTypedArray()) }
+    }
+
+    /**
+     * The pairing code on display: a random 16..64 byte secret that is also in the QR code. A device that scans
+     * the code proves it knows the secret and becomes trusted. Pass null to stop accepting pairings.
+     */
+    fun setPairingSecret(secret: ByteArray?) {
+        ifOpen(Unit) { nativeSetPairingSecret(handle, secret) }
     }
 
     /** Starts listening. Returns the bound port (pass 0 for an ephemeral one). */
@@ -171,7 +200,7 @@ class TransferEngine(
     private fun onNativeEvent(
         kind: Int, id: Long, dir: Int, err: Int, attempt: Int,
         total: Long, done: Long, verified: Long, bps: Long,
-        name: String?, message: String?,
+        name: String?, message: String?, peerId: String?, trusted: Boolean,
     ) {
         val ev = TransferEvent(
             kind = EventKind.entries.getOrElse(kind) { EventKind.PROGRESS },
@@ -185,6 +214,8 @@ class TransferEngine(
             bytesPerSecond = bps,
             name = name.orEmpty(),
             message = message.orEmpty(),
+            peerId = peerId.orEmpty(),
+            trusted = trusted,
         )
         reduce(ev)
         _events.tryEmit(ev)
@@ -192,7 +223,11 @@ class TransferEngine(
 
     private fun reduce(ev: TransferEvent) {
         if (ev.kind == EventKind.PEER_SEEN) {
-            if (ev.name.isNotEmpty()) _peerSeen.tryEmit(SeenPeer(ev.name, ev.message))
+            if (ev.name.isNotEmpty()) _peerSeen.tryEmit(SeenPeer(ev.name, ev.message, ev.peerId, ev.trusted))
+            return
+        }
+        if (ev.kind == EventKind.PAIRED) {
+            if (ev.peerId.isNotEmpty()) _paired.tryEmit(PairedPeer(ev.name, ev.message, ev.peerId))
             return
         }
         if (ev.kind == EventKind.LISTENING) {
@@ -211,7 +246,7 @@ class TransferEngine(
                 EventKind.COMPLETED -> TransferState.COMPLETED
                 EventKind.FAILED -> TransferState.FAILED
                 EventKind.CANCELLED -> TransferState.CANCELLED
-                EventKind.LISTENING, EventKind.PEER_SEEN -> old?.state ?: TransferState.ACTIVE // both return before this point
+                EventKind.LISTENING, EventKind.PEER_SEEN, EventKind.PAIRED -> old?.state ?: TransferState.ACTIVE // all return before this point
             }
             val receivedPath = if (ev.kind == EventKind.COMPLETED && ev.direction == Direction.RECEIVE) ev.name else null
             val displayName = when {
@@ -233,12 +268,19 @@ class TransferEngine(
                 attempt = if (ev.attempt > 0) ev.attempt else old?.attempt ?: 0,
                 savedPath = receivedPath ?: old?.savedPath,
                 peerName = if (ev.kind == EventKind.INCOMING_OFFER) ev.message else old?.peerName,
+                peerId = if (ev.kind == EventKind.INCOMING_OFFER) ev.peerId.ifEmpty { null } else old?.peerId,
+                trusted = if (ev.kind == EventKind.INCOMING_OFFER) ev.trusted else old?.trusted ?: false,
             )
             map + (ev.transferId to snap)
         }
     }
 
-    private external fun nativeCreate(device: String, chunk: Int, slots: Int, workers: Int, autoAccept: Boolean): Long
+    private external fun nativeCreate(
+        device: String, chunk: Int, slots: Int, workers: Int, autoAccept: Boolean, autoAcceptTrusted: Boolean, identity: ByteArray,
+    ): Long
+    private external fun nativeDeviceId(handle: Long): String?
+    private external fun nativeSetTrusted(handle: Long, ids: Array<String>)
+    private external fun nativeSetPairingSecret(handle: Long, secret: ByteArray?)
     private external fun nativeDestroy(handle: Long)
     private external fun nativeStartReceiver(handle: Long, dir: String, port: Int): Int
     private external fun nativeStopReceiver(handle: Long)

@@ -179,6 +179,11 @@ private fun OfferCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    Text(
+                        text = if (offer.trusted) "Paired device" else "Not paired",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = p.onContainer.copy(alpha = if (offer.trusted) 1f else 0.6f),
+                    )
                 }
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {

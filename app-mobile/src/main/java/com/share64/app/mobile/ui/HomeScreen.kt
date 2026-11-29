@@ -167,6 +167,7 @@ fun HomeScreen(
                 showQr = false
                 vm.postMessage("${peer.displayName} connected")
             },
+            onPairingActive = vm::setPairingActive,
         )
     }
 

@@ -3,7 +3,9 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
+#include "secure.h"
 #include "share64/engine.h"
 
 namespace {
@@ -121,7 +123,7 @@ class JniSink : public s64::EventSink {
     owner_ = env->NewGlobalRef(owner);
     jclass cls = env->GetObjectClass(owner);
     method_ = env->GetMethodID(cls, "onNativeEvent",
-                               "(IJIIIJJJJLjava/lang/String;Ljava/lang/String;)V");
+                               "(IJIIIJJJJLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V");
     env->DeleteLocalRef(cls);
   }
   void release(JNIEnv* env) {
@@ -134,13 +136,16 @@ class JniSink : public s64::EventSink {
     if (!env || !owner_ || !method_) return;
     jstring jname = e.name.empty() ? nullptr : from_utf8(env, e.name);
     jstring jmsg = e.message.empty() ? nullptr : from_utf8(env, e.message);
+    jstring jpeer = e.peer_id.empty() ? nullptr : from_utf8(env, e.peer_id);
     env->CallVoidMethod(owner_, method_, static_cast<jint>(e.kind), static_cast<jlong>(e.transfer_id),
                         static_cast<jint>(e.dir), static_cast<jint>(e.err), static_cast<jint>(e.attempt),
                         static_cast<jlong>(e.total), static_cast<jlong>(e.done),
-                        static_cast<jlong>(e.verified), static_cast<jlong>(e.bps), jname, jmsg);
+                        static_cast<jlong>(e.verified), static_cast<jlong>(e.bps), jname, jmsg, jpeer,
+                        static_cast<jboolean>(e.trusted ? JNI_TRUE : JNI_FALSE));
     if (env->ExceptionCheck()) env->ExceptionClear();  // a listener bug must never kill a worker thread
     if (jname) env->DeleteLocalRef(jname);
     if (jmsg) env->DeleteLocalRef(jmsg);
+    if (jpeer) env->DeleteLocalRef(jpeer);
   }
 
  private:
@@ -155,6 +160,41 @@ struct Handle {
 
 Handle* H(jlong h) { return reinterpret_cast<Handle*>(h); }
 
+std::string to_bytes(JNIEnv* env, jbyteArray a) {
+  std::string out;
+  if (!a) return out;
+  const jsize n = env->GetArrayLength(a);
+  out.resize(static_cast<size_t>(n));
+  if (n > 0) env->GetByteArrayRegion(a, 0, n, reinterpret_cast<jbyte*>(&out[0]));
+  return out;
+}
+
+jbyteArray from_bytes(JNIEnv* env, const uint8_t* d, size_t n) {
+  jbyteArray a = env->NewByteArray(static_cast<jsize>(n));
+  if (a && n > 0) env->SetByteArrayRegion(a, 0, static_cast<jsize>(n), reinterpret_cast<const jbyte*>(d));
+  return a;
+}
+
+// [error code, peer id, device name] as strings: one return type for every outcome.
+jobjectArray probe_result(JNIEnv* env, s64::Err e, const s64::PeerAuth& p) {
+  jclass str = env->FindClass("java/lang/String");
+  jobjectArray arr = env->NewObjectArray(3, str, nullptr);
+  env->DeleteLocalRef(str);
+  if (!arr) return nullptr;
+  jstring code = env->NewStringUTF(std::to_string(static_cast<int>(e)).c_str());
+  env->SetObjectArrayElement(arr, 0, code);
+  env->DeleteLocalRef(code);
+  if (e == s64::Err::Ok) {
+    jstring id = from_utf8(env, p.id_hex);
+    jstring name = from_utf8(env, p.device);
+    env->SetObjectArrayElement(arr, 1, id);
+    env->SetObjectArrayElement(arr, 2, name);
+    env->DeleteLocalRef(id);
+    env->DeleteLocalRef(name);
+  }
+  return arr;
+}
+
 }  // namespace
 
 extern "C" {
@@ -165,7 +205,8 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
 }
 
 JNIEXPORT jlong JNICALL Java_com_share64_core_TransferEngine_nativeCreate(
-    JNIEnv* env, jobject self, jstring device, jint chunk, jint slots, jint workers, jboolean auto_accept) {
+    JNIEnv* env, jobject self, jstring device, jint chunk, jint slots, jint workers, jboolean auto_accept,
+    jboolean auto_accept_trusted, jbyteArray identity) {
   try {
     auto h = std::make_unique<Handle>();
     h->sink = std::make_unique<JniSink>(env, self);
@@ -175,6 +216,8 @@ JNIEXPORT jlong JNICALL Java_com_share64_core_TransferEngine_nativeCreate(
     if (slots > 0) cfg.slots = static_cast<uint32_t>(slots);
     if (workers > 0) cfg.workers = static_cast<uint32_t>(workers);
     cfg.auto_accept = auto_accept == JNI_TRUE;
+    cfg.auto_accept_trusted = auto_accept_trusted == JNI_TRUE;
+    cfg.identity_private = to_bytes(env, identity);
     h->engine = std::make_unique<s64::Engine>(cfg, h->sink.get());
     return reinterpret_cast<jlong>(h.release());
   } catch (...) {
@@ -239,6 +282,77 @@ JNIEXPORT jint JNICALL Java_com_share64_core_TransferEngine_nativeUpdatePeer(
   if (!h) return 0;
   return static_cast<jint>(h->engine->update_peer_address(to_utf8(env, peer), to_utf8(env, host),
                                                           static_cast<uint16_t>(port)));
+}
+
+JNIEXPORT jstring JNICALL Java_com_share64_core_TransferEngine_nativeDeviceId(JNIEnv* env, jobject, jlong handle) {
+  Handle* h = H(handle);
+  return h ? from_utf8(env, h->engine->device_id()) : nullptr;
+}
+
+JNIEXPORT void JNICALL Java_com_share64_core_TransferEngine_nativeSetTrusted(JNIEnv* env, jobject, jlong handle,
+                                                                             jobjectArray ids) {
+  Handle* h = H(handle);
+  if (!h) return;
+  std::vector<std::string> list;
+  const jsize n = ids ? env->GetArrayLength(ids) : 0;
+  for (jsize i = 0; i < n; ++i) {
+    jstring s = static_cast<jstring>(env->GetObjectArrayElement(ids, i));
+    list.push_back(to_utf8(env, s));
+    env->DeleteLocalRef(s);
+  }
+  h->engine->set_trusted(list);
+}
+
+JNIEXPORT void JNICALL Java_com_share64_core_TransferEngine_nativeSetPairingSecret(JNIEnv* env, jobject,
+                                                                                   jlong handle, jbyteArray secret) {
+  if (Handle* h = H(handle)) h->engine->set_pairing_secret(to_bytes(env, secret));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Identity and peer checks that need no running engine (used by the device list and QR scanning).
+// ---------------------------------------------------------------------------------------------
+
+JNIEXPORT jbyteArray JNICALL Java_com_share64_core_NativeCrypto_generatePrivateKey(JNIEnv* env, jobject) {
+  uint8_t k[s64::kKeyLen];
+  if (!s64::crypto::random_bytes(k, sizeof k)) return nullptr;
+  jbyteArray a = from_bytes(env, k, sizeof k);
+  crypto_wipe(k, sizeof k);
+  return a;
+}
+
+JNIEXPORT jstring JNICALL Java_com_share64_core_NativeCrypto_deviceId(JNIEnv* env, jobject, jbyteArray priv) {
+  const std::string k = to_bytes(env, priv);
+  if (k.size() != s64::kKeyLen) return nullptr;
+  s64::crypto::Identity id;
+  s64::crypto::identity_from_private(id, reinterpret_cast<const uint8_t*>(k.data()));
+  return from_utf8(env, s64::crypto::id_hex(id.id));
+}
+
+JNIEXPORT jobjectArray JNICALL Java_com_share64_core_NativeCrypto_probe(JNIEnv* env, jobject, jbyteArray priv,
+                                                                       jstring own_name, jstring host, jint port,
+                                                                       jint timeout_ms, jstring expect_id) {
+  const std::string k = to_bytes(env, priv);
+  if (k.size() != s64::kKeyLen) return probe_result(env, s64::Err::Internal, {});
+  s64::PeerAuth out;
+  const s64::Err e = s64::probe_peer(reinterpret_cast<const uint8_t*>(k.data()), to_utf8(env, own_name),
+                                     to_utf8(env, host), static_cast<uint16_t>(port), timeout_ms,
+                                     to_utf8(env, expect_id), out);
+  return probe_result(env, e, out);
+}
+
+JNIEXPORT jobjectArray JNICALL Java_com_share64_core_NativeCrypto_pair(JNIEnv* env, jobject, jbyteArray priv,
+                                                                      jstring own_name, jstring host, jint port,
+                                                                      jint timeout_ms, jstring expect_id,
+                                                                      jbyteArray secret) {
+  const std::string k = to_bytes(env, priv);
+  const std::string sec = to_bytes(env, secret);
+  if (k.size() != s64::kKeyLen) return probe_result(env, s64::Err::Internal, {});
+  s64::PeerAuth out;
+  const s64::Err e = s64::pair_with_peer(reinterpret_cast<const uint8_t*>(k.data()), to_utf8(env, own_name),
+                                         to_utf8(env, host), static_cast<uint16_t>(port), timeout_ms,
+                                         to_utf8(env, expect_id), reinterpret_cast<const uint8_t*>(sec.data()),
+                                         sec.size(), out);
+  return probe_result(env, e, out);
 }
 
 }  // extern "C"

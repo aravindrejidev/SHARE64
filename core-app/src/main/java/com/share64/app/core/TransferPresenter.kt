@@ -114,7 +114,8 @@ object TransferPresenter {
         ErrorCode.HASH_MISMATCH -> "Data kept arriving corrupted"
         ErrorCode.BUSY -> "The other device is busy"
         ErrorCode.BAD_NAME -> "Invalid file name"
-        ErrorCode.VERSION -> "Incompatible SHARE64 versions"
+        ErrorCode.VERSION -> "Update SHARE64 on the other device: it needs the new encrypted version"
+        ErrorCode.AUTH -> "The other device could not prove who it is, so nothing was sent"
         ErrorCode.NOT_FOUND -> "This file can't be read"
         ErrorCode.CANCELLED -> "Cancelled"
         ErrorCode.PROTOCOL, ErrorCode.INTERNAL -> message.ifBlank { "Unexpected error" }

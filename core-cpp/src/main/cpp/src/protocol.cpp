@@ -1,5 +1,6 @@
 #include "protocol.h"
 
+#include "conn.h"
 #include "net.h"
 #include "util.h"
 
@@ -16,24 +17,16 @@ void put_header(uint8_t out[kHeaderSize], Msg type, uint32_t length, uint32_t au
   put_le32(out + 12, aux);
 }
 
-Err send_frame(int fd, Msg type, uint32_t aux, const uint8_t* payload, uint32_t len,
+Err send_frame(Conn& c, Msg type, uint32_t aux, const uint8_t* payload, uint32_t len,
                const std::atomic<bool>& abort) {
   uint8_t h[kHeaderSize];
   put_header(h, type, len, aux);
-  Err e = net::send_all(fd, h, sizeof h, abort, len > 0);
+  Err e = c.send(h, sizeof h, abort, len > 0);
   if (e != Err::Ok || len == 0) return e;
-  return net::send_all(fd, payload, len, abort);
+  return c.send(payload, len, abort);
 }
 
-Err send_hello(int fd, Msg type, const Hello& h, const std::atomic<bool>& abort) {
-  Writer w;
-  w.u32(h.caps);
-  w.str(h.device);
-  if (!w.ok()) return Err::Internal;
-  return send_frame(fd, type, 0, w.data(), w.size(), abort);
-}
-
-Err send_offer(int fd, const Offer& o, const std::atomic<bool>& abort) {
+Err send_offer(Conn& c, const Offer& o, const std::atomic<bool>& abort) {
   Writer w;
   w.u64(o.id);
   w.u64(o.size);
@@ -41,30 +34,30 @@ Err send_offer(int fd, const Offer& o, const std::atomic<bool>& abort) {
   w.u64(static_cast<uint64_t>(o.mtime_ms));
   w.str(o.name);
   if (!w.ok()) return Err::Internal;
-  return send_frame(fd, Msg::Offer, 0, w.data(), w.size(), abort);
+  return send_frame(c, Msg::Offer, 0, w.data(), w.size(), abort);
 }
 
-Err send_accept(int fd, const Accept& a, const std::atomic<bool>& abort) {
+Err send_accept(Conn& c, const Accept& a, const std::atomic<bool>& abort) {
   Writer w;
   w.u64(a.id);
   w.u64(a.resume);
-  return send_frame(fd, Msg::Accept, 0, w.data(), w.size(), abort);
+  return send_frame(c, Msg::Accept, 0, w.data(), w.size(), abort);
 }
 
-Err send_fault(int fd, Msg type, Err code, const std::string& msg, const std::atomic<bool>& abort) {
+Err send_fault(Conn& c, Msg type, Err code, const std::string& msg, const std::atomic<bool>& abort) {
   Writer w;
   w.u32(static_cast<uint32_t>(code));
   w.str(msg);
   if (!w.ok()) return Err::Internal;
-  return send_frame(fd, type, 0, w.data(), w.size(), abort);
+  return send_frame(c, type, 0, w.data(), w.size(), abort);
 }
 
-Err send_ack(int fd, uint32_t idx, const std::atomic<bool>& abort) {
-  return send_frame(fd, Msg::Ack, idx, nullptr, 0, abort);
+Err send_ack(Conn& c, uint32_t idx, const std::atomic<bool>& abort) {
+  return send_frame(c, Msg::Ack, idx, nullptr, 0, abort);
 }
 
-Err send_done(int fd, const uint8_t root[kHashLen], const std::atomic<bool>& abort) {
-  return send_frame(fd, Msg::Done, 0, root, kHashLen, abort);
+Err send_done(Conn& c, const uint8_t root[kHashLen], const std::atomic<bool>& abort) {
+  return send_frame(c, Msg::Done, 0, root, kHashLen, abort);
 }
 
 bool decode_hello(const uint8_t* p, size_t n, Hello& out) {
@@ -99,9 +92,9 @@ bool decode_fault(const uint8_t* p, size_t n, Fault& out) {
   return r.ok();
 }
 
-Err read_header(int fd, Header& h, const std::atomic<bool>& abort) {
+Err read_header(Conn& c, Header& h, const std::atomic<bool>& abort) {
   uint8_t b[kHeaderSize];
-  Err e = net::recv_all(fd, b, sizeof b, abort);
+  Err e = c.recv(b, sizeof b, abort);
   if (e != Err::Ok) return e;
   if (get_le32(b) != kMagic) return Err::Protocol;
   h.version = b[4];
@@ -113,13 +106,13 @@ Err read_header(int fd, Header& h, const std::atomic<bool>& abort) {
   return Err::Ok;
 }
 
-Err read_expect(int fd, Msg want, Header& h, uint8_t* buf, size_t cap, const std::atomic<bool>& abort,
+Err read_expect(Conn& c, Msg want, Header& h, uint8_t* buf, size_t cap, const std::atomic<bool>& abort,
                 std::string* fault_msg) {
-  Err e = read_header(fd, h, abort);
+  Err e = read_header(c, h, abort);
   if (e != Err::Ok) return e;
   if (h.length > cap) return Err::Protocol;
   if (h.length) {
-    e = net::recv_all(fd, buf, h.length, abort);
+    e = c.recv(buf, h.length, abort);
     if (e != Err::Ok) return e;
   }
   if (h.type == static_cast<uint8_t>(Msg::Error) || h.type == static_cast<uint8_t>(Msg::Reject)) {

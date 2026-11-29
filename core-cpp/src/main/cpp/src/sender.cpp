@@ -7,10 +7,13 @@
 #include <algorithm>
 #include <cstring>
 
+#include "conn.h"
 #include "net.h"
 #include "protocol.h"
+#include "secure.h"
 #include "share64/sha256.h"
 #include "sync.h"
+#include "trust.h"
 #include "util.h"
 
 namespace s64 {
@@ -18,23 +21,23 @@ namespace {
 
 constexpr size_t kPiece = 256 * 1024;  // wire write granularity (smooth progress, prompt abort)
 
-Err send_chunk(int fd, uint64_t idx, const Slot& s, SendJob& job, const std::atomic<bool>& ab) {
+Err send_chunk(Conn& conn, uint64_t idx, const Slot& s, SendJob& job, const std::atomic<bool>& ab) {
   uint8_t hdr[proto::kHeaderSize];
   proto::put_header(hdr, proto::Msg::Chunk, s.len + static_cast<uint32_t>(kHashLen),
                     static_cast<uint32_t>(idx));
-  Err e = net::send_all(fd, hdr, sizeof hdr, ab, true);
+  Err e = conn.send(hdr, sizeof hdr, ab, true);
   if (e != Err::Ok) return e;
   const uint8_t* p = s.buf;
   size_t left = s.len;
   while (left) {
     const size_t n = std::min(left, kPiece);
-    e = net::send_all(fd, p, n, ab, n == left);  // MSG_MORE on the last piece: hash rides along
+    e = conn.send(p, n, ab, n == left);  // "more" on the last piece: the hash rides along
     if (e != Err::Ok) return e;
     job.done_bytes.fetch_add(n, std::memory_order_relaxed);
     p += n;
     left -= n;
   }
-  return net::send_all(fd, s.hash, kHashLen, ab);
+  return conn.send(s.hash, kHashLen, ab);
 }
 
 }  // namespace
@@ -71,11 +74,25 @@ Err run_send_attempt(SendJob& job) {
   uint8_t cbuf[proto::kMaxControl];
   proto::Header h;
 
-  proto::Hello hello;
-  hello.device = cfg.device_name;
-  if ((e = proto::send_hello(fd, proto::Msg::Hello, hello, ab)) != Err::Ok) return bail(e);
-  if ((e = proto::read_expect(fd, proto::Msg::HelloAck, h, cbuf, sizeof cbuf, ab, &fm)) != Err::Ok)
-    return bail(e);
+  // Authenticated key exchange. If the peer was found through discovery or a QR code we know the id its
+  // key must hash to; a device that cannot prove that identity is refused (and never retried).
+  Conn conn(fd);
+  {
+    HandshakeOpts ho;
+    ho.self = &job.sec->self;
+    ho.device_name = cfg.device_name;
+    uint8_t expect[kIdLen];
+    if (crypto::id_from_hex(job.peer_key, expect)) ho.expect_id = expect;
+    PeerAuth peer;
+    std::unique_ptr<SecureChannel> channel;
+    e = handshake_initiator(fd, ho, peer, false, ab, &channel);
+    if (e != Err::Ok) {
+      if (e == Err::Auth) fm = "the other device could not prove who it is";
+      if (e == Err::Version) fm = "the other device needs a SHARE64 update";
+      return bail(e);
+    }
+    conn.secure_with(std::move(channel));
+  }
 
   proto::Offer off;
   off.id = job.id;
@@ -83,10 +100,10 @@ Err run_send_attempt(SendJob& job) {
   off.chunk = cfg.chunk_size;
   off.mtime_ms = job.mtime_ms;
   off.name = job.name;
-  if ((e = proto::send_offer(fd, off, ab)) != Err::Ok) return bail(e);
+  if ((e = proto::send_offer(conn, off, ab)) != Err::Ok) return bail(e);
 
   net::set_recv_timeout(fd, cfg.offer_timeout_ms + 5000);  // a human may be deciding
-  e = proto::read_expect(fd, proto::Msg::Accept, h, cbuf, sizeof cbuf, ab, &fm);
+  e = proto::read_expect(conn, proto::Msg::Accept, h, cbuf, sizeof cbuf, ab, &fm);
   net::set_recv_timeout(fd, cfg.io_timeout_ms);
   if (e != Err::Ok) return bail(e);
   proto::Accept acc;
@@ -149,12 +166,12 @@ Err run_send_attempt(SendJob& job) {
       const uint64_t rel = i - base;
       if (!wait_ge(pool.seq, static_cast<uint32_t>(rel + 1), ab)) return;  // only read when data is in flight
       proto::Header ah;
-      Err ae = proto::read_header(fd, ah, ab);
+      Err ae = proto::read_header(conn, ah, ab);
       if (ae != Err::Ok) { ctl.fail(ae, "ack read failed"); return; }
       if (ah.type == static_cast<uint8_t>(proto::Msg::Error)) {
         uint8_t eb[proto::kMaxControl];
         proto::Fault f;
-        if (ah.length <= sizeof eb && net::recv_all(fd, eb, ah.length, ab) == Err::Ok)
+        if (ah.length <= sizeof eb && conn.recv(eb, ah.length, ab) == Err::Ok)
           proto::decode_fault(eb, ah.length, f);
         ctl.fail(f.code, f.msg);
         return;
@@ -172,7 +189,7 @@ Err run_send_attempt(SendJob& job) {
     net::set_recv_timeout(fd, cfg.done_timeout_ms);  // receiver may fsync + rename a large file
     uint8_t db[proto::kMaxControl];
     proto::Header dh;
-    Err de = proto::read_expect(fd, proto::Msg::Done, dh, db, sizeof db, ab, &afm);
+    Err de = proto::read_expect(conn, proto::Msg::Done, dh, db, sizeof db, ab, &afm);
     if (de != Err::Ok) { ctl.fail(de, afm); return; }
     if (dh.length != kHashLen) { ctl.fail(Err::Protocol, "bad DONE"); return; }
     std::memcpy(job.root, db, kHashLen);
@@ -184,7 +201,7 @@ Err run_send_attempt(SendJob& job) {
     const uint64_t rel = i - base;
     Slot& s = pool.at(rel);
     if (!wait_ge(s.state, slot_target(rel, S, kFull), ab)) break;
-    const Err se = send_chunk(fd, i, s, job, ab);
+    const Err se = send_chunk(conn, i, s, job, ab);
     if (se != Err::Ok) { ctl.fail(se, "send failed"); break; }
     s.state.store(slot_target(rel, S, kDone), std::memory_order_release);
     pool.seq.store(static_cast<uint32_t>(rel + 1), std::memory_order_release);
@@ -227,6 +244,7 @@ uint64_t Sender::send(const std::string& host, uint16_t port, int file_fd, const
   job->mtime_ms = static_cast<int64_t>(st.st_mtim.tv_sec) * 1000 + st.st_mtim.tv_nsec / 1000000;
   job->cfg = cfg_;
   job->sink = sink_;
+  job->sec = sec_;
 
   // Deterministic id: the same file to the same peer resumes even after an app restart.
   std::string key = name;

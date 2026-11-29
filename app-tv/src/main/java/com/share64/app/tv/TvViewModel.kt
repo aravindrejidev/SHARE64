@@ -21,6 +21,8 @@ import com.share64.network.ConnectInfo
 import com.share64.network.DeviceIdentity
 import com.share64.network.DiscoveryStatus
 import com.share64.network.PeerDevice
+import com.share64.network.PairedDevice
+import com.share64.network.PairedDevices
 import com.share64.network.QrPayload
 import com.share64.network.web.WebClient
 import kotlinx.coroutines.Dispatchers
@@ -33,13 +35,16 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
 
-data class TvOffer(val id: Long, val fileName: String, val sender: String, val size: String)
+/** [trusted]: the sender is one of our paired devices. */
+data class TvOffer(val id: Long, val fileName: String, val sender: String, val size: String, val trusted: Boolean = false)
 
 data class TvUiState(
     val ready: Boolean = false,
@@ -70,6 +75,7 @@ data class TvSettings(
     val deviceName: String,
     val receiveInBackground: Boolean,
     val autoAccept: Boolean,
+    val autoAcceptTrusted: Boolean,
     val autoUpdateCheck: Boolean,
 )
 
@@ -81,12 +87,19 @@ private data class NodeSnapshot(
     val port: Int = 0,
     val peers: List<PeerDevice> = emptyList(),
     val transfers: Map<Long, TransferSnapshot> = emptyMap(),
+    val pairingCode: String? = null,
 )
 
 class TvViewModel(app: Application) : AndroidViewModel(app) {
     private val appContext: Application = app
     private val settings = AppSettings(app)
     private val identity = DeviceIdentity(app)
+    private val paired = PairedDevices.get(app)
+
+    /** How many devices this TV is paired with. */
+    val pairedCount: StateFlow<Int> = paired.devices
+        .map { it.size }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), paired.devices.value.size)
 
     private val _settings = MutableStateFlow(readSettings())
     val settingsState: StateFlow<TvSettings> = _settings.asStateFlow()
@@ -109,7 +122,7 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
             combine(node.peers, node.transfers, node.discoveryStatus, node.localAddresses, node.listeningPort) {
                     peers, transfers, status, addresses, port ->
                 NodeSnapshot(true, node.identity.displayName, status, addresses, port, peers, transfers)
-            }
+            }.combine(node.pairingCode) { snapshot, code -> snapshot.copy(pairingCode = code) }
         }
     }
 
@@ -126,7 +139,7 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
             peers = node.peers,
             incoming = items.filter { !it.isSend },
             outgoing = items.filter { it.isSend },
-            offer = offer?.let { TvOffer(it.id, it.name, it.peerName ?: "another device", Formatting.bytes(it.totalBytes)) },
+            offer = offer?.let { TvOffer(it.id, it.name, it.peerName ?: "another device", Formatting.bytes(it.totalBytes), it.trusted) },
             qrPayload = qrPayloadFor(node),
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TvUiState(deviceName = identity.displayName))
@@ -134,7 +147,9 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
     private fun qrPayloadFor(node: NodeSnapshot): String? {
         if (!node.ready || node.port <= 0 || node.addresses.isEmpty()) return null
         val me = identity.local()
-        return QrPayload.encode(ConnectInfo(me.id, node.deviceName.ifEmpty { me.displayName }, me.type, node.port, node.addresses))
+        return QrPayload.encode(
+            ConnectInfo(me.id, node.deviceName.ifEmpty { me.displayName }, me.type, node.port, node.addresses, node.pairingCode),
+        )
     }
 
     /** Counts how often the screen came back to the front (e.g. after the system "All files access" screen). */
@@ -287,6 +302,33 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
         ShareService.restart(appContext)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val pairingEvents: Flow<PairedDevice> = ShareRuntime.node.flatMapLatest { it?.newlyPaired ?: emptyFlow() }
+
+    init {
+        // A device scanned this TV's QR code and proved it: say so.
+        viewModelScope.launch { pairingEvents.collect { _messages.send("Paired with ${it.name}") } }
+    }
+
+    fun setAutoAcceptTrusted(enabled: Boolean) {
+        settings.autoAcceptTrusted = enabled
+        _settings.value = readSettings()
+        ShareService.restart(appContext)
+    }
+
+    /** Stops trusting every paired device; each asks before sending again. */
+    fun forgetAllPaired() {
+        for (d in paired.devices.value) paired.remove(d.id)
+    }
+
+    /** True while this TV's own QR code is on screen: only then can a scanning device pair with it. */
+    fun setPairingActive(active: Boolean) {
+        val node = ShareRuntime.node.value ?: return
+        if (active) node.beginPairing() else node.endPairing()
+    }
+
     private fun readSettings() =
-        TvSettings(identity.displayName, settings.receiveInBackground, settings.autoAccept, settings.autoUpdateCheck)
+        TvSettings(
+            identity.displayName, settings.receiveInBackground, settings.autoAccept, settings.autoAcceptTrusted, settings.autoUpdateCheck,
+        )
 }

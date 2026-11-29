@@ -24,6 +24,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -59,10 +60,17 @@ fun QrShareSheet(
     onRemove: (String) -> Unit,
     onTurnOnSharing: () -> Unit,
     onPeerConnected: (PeerDevice) -> Unit,
+    onPairingActive: (Boolean) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var mode by rememberSaveable { mutableIntStateOf(initialMode) }
+
+    // The pairing secret exists only while this device's own code is on screen.
+    DisposableEffect(mode) {
+        onPairingActive(mode == 0)
+        onDispose { onPairingActive(false) }
+    }
 
     // A device that shows up while this device's own code is on screen is most likely the one that scanned it.
     val knownIds = remember { state.peers.map { it.id }.toSet() }

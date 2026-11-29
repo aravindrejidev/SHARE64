@@ -40,6 +40,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -80,6 +81,7 @@ private enum class PickPurpose { SEND, WEB }
 fun TvHomeScreen(vm: TvViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
     val settings by vm.settingsState.collectAsStateWithLifecycle()
+    val pairedCount by vm.pairedCount.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var showSettings by remember { mutableStateOf(false) }
     var showQr by remember { mutableStateOf(false) }
@@ -277,6 +279,11 @@ fun TvHomeScreen(vm: TvViewModel) {
                 "${offer.sender} wants to send you “${offer.fileName}” (${offer.size}).",
                 style = MaterialTheme.typography.titleMedium,
             )
+            Text(
+                if (offer.trusted) "Paired device" else "Not paired. Accept only if you know who this is.",
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (offer.trusted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 TvButton("Accept", onClick = { vm.accept(offer.id) }, primary = true, modifier = Modifier.focusRequester(acceptFocus))
                 TvButton("Decline", onClick = { vm.decline(offer.id) })
@@ -335,6 +342,12 @@ fun TvHomeScreen(vm: TvViewModel) {
                 onDismiss = { showWeb = false },
             )
         }
+    }
+
+    // The pairing secret lives only while this TV's own QR code is on screen.
+    DisposableEffect(showQr) {
+        vm.setPairingActive(showQr)
+        onDispose { vm.setPairingActive(false) }
     }
 
     if (showQr) {
@@ -443,6 +456,18 @@ fun TvHomeScreen(vm: TvViewModel) {
                 checked = settings.autoAccept,
                 onChange = { vm.setAutoAccept(it) },
             )
+            TvToggleRow(
+                title = "Accept from paired devices",
+                subtitle = "Files from devices you paired by scanning this TV's QR code arrive without asking.",
+                checked = settings.autoAcceptTrusted,
+                onChange = { vm.setAutoAcceptTrusted(it) },
+            )
+            if (pairedCount > 0) {
+                TvButton(
+                    "Forget $pairedCount paired device${if (pairedCount == 1) "" else "s"}",
+                    onClick = { vm.forgetAllPaired() },
+                )
+            }
             Text(
                 if (state.addresses.isEmpty()) "Not connected to a network"
                 else "Your address: " + state.addresses.joinToString(", ") { if (state.port > 0) "$it:${state.port}" else it },

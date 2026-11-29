@@ -7,8 +7,8 @@
 
 namespace s64 {
 
-constexpr uint32_t kMagic = 0x34365348u;  // bytes "SH64" on the wire (little-endian)
-constexpr uint8_t kProtoVersion = 1;
+constexpr uint32_t kMagic = 0x34365348u;  // wire bytes 48 53 36 34, little-endian
+constexpr uint8_t kProtoVersion = 2;  // v2 = encrypted + authenticated (v1 was plain TCP)
 constexpr uint32_t kDefaultChunkSize = 2u * 1024u * 1024u;
 constexpr uint32_t kMinChunkSize = 64u * 1024u;
 constexpr uint32_t kMaxChunkSize = 16u * 1024u * 1024u;
@@ -28,7 +28,8 @@ enum class EventKind : int {
   IncomingOffer = 6,  // receiver: waiting for accept/decline. name = file, message = sender device
   Listening = 7,      // receiver is listening (done = port)
   Interrupted = 8,    // receiver: link lost, partial data kept for resume
-  PeerSeen = 9        // receiver: a device just said hello. name = its IPv4 address, message = its device name
+  PeerSeen = 9,       // receiver: a device just finished a handshake. name = its IPv4 address, message = its device name
+  Paired = 10         // receiver: a device proved it scanned our pairing code. name = IPv4, message = device name
 };
 
 enum class Err : int {
@@ -44,7 +45,8 @@ enum class Err : int {
   BadName = 9,
   Version = 10,
   NotFound = 11,
-  Internal = 12
+  Internal = 12,
+  Auth = 13  // the other device is not who it claimed to be (identity or pairing proof wrong)
 };
 
 inline bool is_retryable(Err e) {
@@ -74,8 +76,12 @@ struct Config {
   // max_retries) for this long before it gives up.
   int offline_patience_ms = 30 * 60 * 1000;
   uint32_t max_sessions = 8;                // concurrent incoming connections
-  bool auto_accept = false;
+  bool auto_accept = false;                 // accept from anyone without asking
+  bool auto_accept_trusted = false;         // accept without asking, but only from paired (trusted) devices
   std::string device_name = "SHARE64";
+  // Engine constructor input only (cleared before the config is shared with workers): the device's
+  // 32-byte private key. Empty = generate a throwaway identity.
+  std::string identity_private;
 };
 
 struct Event {
@@ -90,6 +96,10 @@ struct Event {
   uint64_t bps = 0;
   std::string name;
   std::string message;
+  // Who is on the other end (receiver events): the id of their identity key, and whether we have paired
+  // with it. Empty / false when unknown.
+  std::string peer_id;
+  bool trusted = false;
 };
 
 // Called from native worker threads. Must be thread-safe and must not block.

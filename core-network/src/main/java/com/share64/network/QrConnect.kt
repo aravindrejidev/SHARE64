@@ -9,10 +9,14 @@ import kotlinx.coroutines.launch
 
 /** What happened after a QR code was scanned. */
 sealed interface QrConnectResult {
-    data class Connected(val peer: PeerDevice) : QrConnectResult
+    /** [paired]: the code carried a pairing secret and the other device accepted it, so both now trust each other. */
+    data class Connected(val peer: PeerDevice, val paired: Boolean = false) : QrConnectResult
     data class Unreachable(val info: ConnectInfo) : QrConnectResult
     data class Incompatible(val info: ConnectInfo, val remoteVersion: Int) : QrConnectResult
     data class Invalid(val reason: QrParse.Reason) : QrConnectResult
+
+    /** Something answered at the address in the code, but it is not the device the code belongs to. */
+    data class WrongDevice(val info: ConnectInfo) : QrConnectResult
 
     /** The person scanned this device's own code. */
     data object OwnCode : QrConnectResult

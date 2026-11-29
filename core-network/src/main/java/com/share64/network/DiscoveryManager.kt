@@ -43,6 +43,8 @@ class DiscoveryManager(
     context: Context,
     private val scope: CoroutineScope,
     private val local: LocalDevice,
+    /** This device's identity key: the sweep's handshakes are made with it. */
+    private val identityKey: ByteArray,
 ) {
     private val appContext = context.applicationContext
     private val nsd = appContext.getSystemService(Context.NSD_SERVICE) as NsdManager
@@ -116,7 +118,7 @@ class DiscoveryManager(
      * A device that contacted our receiver and answered our reverse probe (see Share64Node). It has
      * no stable identity yet ("scan:" id), so it is replaced as soon as DNS-SD or a QR code names it.
      */
-    fun addSeenPeer(host: String, port: Int, name: String, protocolVersion: Int) {
+    fun addSeenPeer(host: String, port: Int, name: String, protocolVersion: Int, deviceId: String = "") {
         val peer = PeerDevice(
             id = "${PeerRegistry.SCAN_PREFIX}$host:$port",
             serviceName = "",
@@ -127,6 +129,7 @@ class DiscoveryManager(
             protocolVersion = protocolVersion,
             reachable = true,
             lastSeenMs = System.currentTimeMillis(),
+            deviceId = deviceId,
         )
         val added = synchronized(registry) { registry.upsert(peer) }
         if (added) publish()
@@ -308,7 +311,7 @@ class DiscoveryManager(
                 val port = TransferEngine.DEFAULT_PORT
                 val hits = try {
                     SubnetScanner.scan(hosts, port) { host ->
-                        HandshakeProbe.query(host, port, SWEEP_TIMEOUT_MS, local.displayName)
+                        HandshakeProbe.query(host, port, identityKey, local.displayName, timeoutMs = SWEEP_TIMEOUT_MS)
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -331,6 +334,7 @@ class DiscoveryManager(
                                 protocolVersion = h.protocolVersion,
                                 reachable = true,
                                 lastSeenMs = now,
+                                deviceId = h.deviceId,
                             )
                             if (registry.upsert(peer)) added = true
                         }

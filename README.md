@@ -53,7 +53,7 @@
 </div>
 
 > [!NOTE]
-> SHARE64 works on your **local network only**. Both devices must be on the same Wi-Fi, Ethernet or hotspot network. Transfers are checked for corruption but are **not encrypted**, so use it on networks you trust. See [Security](#security).
+> SHARE64 works on your **local network only**. Both devices must be on the same Wi-Fi, Ethernet or hotspot network. Transfers are **encrypted and authenticated**, and each device proves who it is. See [Security](#security).
 
 ---
 
@@ -62,7 +62,7 @@
 
 **SHARE64** moves files straight from one Android device to another over your own network. Open it on both devices, tap a nearby device, pick your files, and the other side taps **Accept**. The files travel through your router at the speed your Wi-Fi allows, never through a server.
 
-Under the hood, a native C++17 engine streams each file in chunks, verifies every chunk with SHA-256, and picks up where it left off if the connection drops. The same engine powers the **phone app** and the **Android TV / Fire TV app**.
+Under the hood, a native C++17 engine streams each file in chunks over an encrypted, authenticated connection, verifies every chunk with SHA-256, and picks up where it left off if the connection drops. The same engine powers the **phone app** and the **Android TV / Fire TV app**.
 
 No accounts. No ads. No analytics. Your files never leave your network. The internet is used only to check GitHub for new versions and to show the contributor list on the About screen.
 
@@ -120,6 +120,8 @@ No accounts. No ads. No analytics. Your files never leave your network. The inte
 
 #### Transfers
 - **Automatic resume** — if Wi-Fi drops, SHARE64 reconnects and continues at the first unverified chunk. Sending the same file to the same device again also picks up where it stopped.
+- **Encrypted and authenticated** — every connection starts with a key exchange in which both devices prove who they are; files, names and everything else travel encrypted. Nobody on the Wi-Fi can read or change a transfer.
+- **Pair by QR code** — scan another device's code once and the two remember each other; files from paired devices can arrive without asking (a setting, off by default), and everything else is labelled *Not paired*.
 - **Verified chunks** — every chunk carries its own SHA-256, and a root hash confirms the whole file at the end.
 - **Large files** — sizes are 64-bit end to end, files are streamed in chunks and never loaded into memory.
 - **Several files at once** — pick many files, or share them in from any app with the Android share sheet.
@@ -170,8 +172,9 @@ No accounts. No ads. No analytics. Your files never leave your network. The inte
 sequenceDiagram
     participant S as Sender
     participant R as Receiver
-    S->>R: Hello (device name)
-    R-->>S: HelloAck
+    S->>R: Key exchange (both devices prove who they are)
+    R-->>S: Key exchange
+    Note over S,R: everything below is encrypted
     S->>R: Offer (file name, size, chunk size)
     Note over R: You tap Accept or Decline
     R-->>S: Accept (resume from chunk N)
@@ -189,7 +192,7 @@ sequenceDiagram
 5. **Resume.** Partial data is kept with a record of what was verified. After a dropped connection the sender reconnects (with back-off) and continues from the first unverified chunk.
 6. **Finish.** A root hash over all chunk hashes confirms the whole file, then it moves to your download folder.
 
-The wire format is documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#wire-protocol-v1).
+The wire format is documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#wire-protocol-v2).
 
 ---
 
@@ -308,11 +311,13 @@ The first time, Android asks you to allow *Install unknown apps* for SHARE64. Th
 <a id="security"></a>
 ## <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/sections/section-security-dark.svg"><img src="assets/readme/sections/section-security-light.svg" height="32" align="top" alt=""></picture> Security &amp; Privacy
 
-> [!WARNING]
-> Transfers use plain TCP on your local network. SHARE64 checks that files arrive **intact**, but it does **not encrypt** them and it does not verify **who** is sending. Anyone on the same network who can capture traffic could read what you send.
+> [!NOTE]
+> Transfers between SHARE64 devices are **encrypted and authenticated**. Anyone on the same Wi-Fi can see that two devices are talking, but cannot read or change what they send. The one exception is **Share with anyone**: its browser page is plain HTTP, so use it only on networks you trust.
 
-- **Keep *Accept files automatically* off** (the default) unless you fully trust the network. With it on, anyone on your Wi-Fi can send you files without asking.
-- **Use networks you trust**, such as your home Wi-Fi or a hotspot you control. Be careful on public or shared Wi-Fi.
+- **Every device has an identity** — a key made on first start and never shared. Its id is a hash of that key, so a device cannot pretend to be one you already know.
+- **Pair devices by scanning a QR code.** The code is read from the other screen, not from the network, so it also protects the very first contact. Paired devices are marked, everything else shows *Not paired*.
+- **Keep *Accept files automatically* off** (the default) unless you fully trust the network. With it on, anyone on your Wi-Fi can send you files without asking. *Accept from paired devices* is the safer way to skip the prompt.
+- **Check who is sending.** An offer from a device you have not paired shows *Not paired*. Accept only if you know who it is.
 - **Nothing is uploaded.** Files go directly between your devices. There are no accounts, no ads and no analytics libraries.
 - **The internet is used for two things only:** checking GitHub for a new release, and loading the contributor list on the About screen.
 - **Safe updates.** An update is checked against the release's SHA-256 list, and Android refuses it unless it is signed with the same key as the installed app.
@@ -328,7 +333,7 @@ SHARE64 is a multi-module Gradle project. The performance-critical part is plain
 
 | Module | What it does |
 |---|---|
-| `core-cpp` | C++17 engine and JNI bridge: wire protocol, chunking, SHA-256 (with ARMv8 hardware path), resume, retries |
+| `core-cpp` | C++17 engine and JNI bridge: encrypted wire protocol (on [Monocypher](https://monocypher.org)), chunking, SHA-256 (with ARMv8 hardware path), resume, retries |
 | `core-network` | Device discovery with `NsdManager`, network change watching, handshake probe, peer registry |
 | `core-app` | Foreground service, notifications, settings, file export, in-app updater, release-notes renderer |
 | `app-mobile` | Phone app (Jetpack Compose, Material 3) |
@@ -464,8 +469,10 @@ Contributions are welcome, whether it's a bug fix, a new idea or clearer wording
 ### License
 SHARE64 is released under the **GNU General Public License v3.0**. See the [LICENSE](LICENSE) file for details.
 
+It includes [Monocypher](https://monocypher.org) (BSD-2-Clause / CC0) for its cryptography; see [`core-cpp/src/main/cpp/third_party/monocypher`](core-cpp/src/main/cpp/third_party/monocypher/README-SHARE64.md).
+
 ### Disclaimer
-- **Integrity, not secrecy.** Files are verified for corruption, but traffic is not encrypted. See [Security](#security).
+- **Share with anyone is not encrypted.** Transfers between SHARE64 devices are, but the browser page of that mode is plain HTTP. See [Security](#security).
 - **Only share what you may share.** You are responsible for the files you send and receive.
 - **No warranty.** The software is provided "as is", as described in the license.
 - Android, Android TV and Fire TV are trademarks of their respective owners. SHARE64 is an independent project and is not affiliated with them.

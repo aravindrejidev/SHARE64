@@ -130,6 +130,7 @@ fun SendScreen(
                     index = index,
                     modifier = Modifier.animateItem(),
                     onClick = { onSendTo(peer) },
+                    paired = peer.identityId in state.pairedIds,
                 )
             }
         }

@@ -23,6 +23,7 @@ const char* err_name(Err e) {
     case Err::Version: return "version-mismatch";
     case Err::NotFound: return "not-found";
     case Err::Internal: return "internal";
+    case Err::Auth: return "authentication-failed";
   }
   return "unknown";
 }

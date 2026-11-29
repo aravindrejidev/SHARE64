@@ -19,8 +19,10 @@
 #include <thread>
 #include <vector>
 
+#include "../main/cpp/src/conn.h"
 #include "../main/cpp/src/net.h"
 #include "../main/cpp/src/protocol.h"
+#include "../main/cpp/src/secure.h"
 #include "share64/engine.h"
 #include "share64/sha256.h"
 
@@ -594,25 +596,447 @@ static void test_peer_address_update() {
 }
 
 static void test_peer_seen_event() {
-  std::printf("[discovery] a hello from an unknown device is reported (name = IPv4, message = device name)\n");
+  std::printf("[discovery] a finished handshake is reported (name = IPv4, message = device name, peer id)\n");
+  Rig r;
+  crypto::Identity scanner;
+  CHECK(crypto::identity_generate(scanner), "identity");
+  Err e = Err::Ok;
+  std::atomic<bool> never{false};
+  const int fd = net::connect_tcp("127.0.0.1", r.port, 2000, never, e);
+  CHECK(fd >= 0, "connect");
+  HandshakeOpts o;
+  o.self = &scanner;
+  o.device_name = "Scanner Phone";
+  PeerAuth peer;
+  std::unique_ptr<SecureChannel> ch;
+  CHECK(handshake_initiator(fd, o, peer, false, never, &ch) == Err::Ok, "handshake");
+  Event ev;
+  CHECK(r.rs.wait(EventKind::PeerSeen, 3000, &ev), "no PeerSeen event");
+  CHECK(ev.name == "127.0.0.1", "ip '%s'", ev.name.c_str());
+  CHECK(ev.message == "Scanner Phone", "device '%s'", ev.message.c_str());
+  CHECK(ev.peer_id == crypto::id_hex(scanner.id), "peer id '%s'", ev.peer_id.c_str());
+  CHECK(!ev.trusted, "an unpaired device must not be reported as trusted");
+  CHECK(ev.transfer_id == 0, "must not look like a transfer");
+  CHECK(r.rs.count(EventKind::Paired) == 0, "no pairing proof was sent");
+  ::close(fd);
+}
+
+// ---------------------------------------------------------------- security
+static void put_le32_test(uint8_t* p, uint32_t v) {
+  for (int i = 0; i < 4; ++i) p[i] = uint8_t(v >> (8 * i));
+}
+static std::string hexs(const uint8_t* d, size_t n) { return hex(d, n); }
+
+static void test_known_answers() {
+  std::printf("[crypto] known answers (computed independently with Python hashlib/hmac + libsodium)\n");
+  uint8_t key[64], msg[100];
+  for (int i = 0; i < 64; ++i) key[i] = uint8_t(i * 3 + 1);
+  for (int i = 0; i < 100; ++i) msg[i] = uint8_t(i * 7 + 5);
+  uint8_t out[64], o1[64], o2[64];
+  detail::hmac_blake2b(out, key, msg, 100);
+  CHECK(hexs(out, 64) == "56c1fb47e3a8e84ba7b1bf43be30cc32f85b5466749513f265fa0a5c7ff0675be75407cc60294b77ecdcd6b17c033fb5947c79f3b32b5f954ac769c43b41e2d2", "HMAC-BLAKE2b");
+  detail::hmac_blake2b(out, key, nullptr, 0);
+  CHECK(hexs(out, 64) == "551b6b8a6ced5d38f38df0d9c476d53dfdaddace95d24bfc79bf3e34e45b7d99d05e2c57c43a28552d1068f12f1fb3662f602e9fd45222fad5831368560215c0", "HMAC-BLAKE2b, empty message");
+  detail::hkdf2(key, msg, 32, o1, o2);
+  CHECK(hexs(o1, 64) == "1139c347d9e2a1955a35141dc33cd19e1bd844437b495c9b37257cc6db39f0804885956ba4a1454a71e7fcb999801e33df8d9567996666fbddea901f8aefaad2", "HKDF output 1");
+  CHECK(hexs(o2, 64) == "aa4a1149c67399b5f281fcaf327ea325903179e819b71d53a9ea2bd5c809afaa23111d3ca0b615fdbacb5b288049db44416773e5c39c05095e7f352fa6b85d0d", "HKDF output 2");
+  uint8_t pub[32];
+  for (int i = 0; i < 32; ++i) pub[i] = uint8_t(i + 1);
+  uint8_t id[16];
+  crypto::derive_id(pub, id);
+  CHECK(hexs(id, 16) == "2a94ad72e2fe2bb68552dbdc7df60506", "device id");
+  uint8_t secret[16], h[64], proof[32];
+  for (int i = 0; i < 16; ++i) secret[i] = uint8_t(i + 100);
+  for (int i = 0; i < 64; ++i) h[i] = uint8_t(i * 5);
+  detail::pairing_proof(proof, secret, 16, h);
+  CHECK(hexs(proof, 32) == "2acb2431eabeaa351b2daae63125a3e4f7ed11453b17c0093c997ce40d565582", "pairing proof");
+}
+
+static void test_crypto_vectors() {
+  std::printf("[crypto] X25519 / identity / ids\n");
+  // RFC 7748 section 6.1 Diffie-Hellman test
+  const uint8_t a_priv[32] = {0x77,0x07,0x6d,0x0a,0x73,0x18,0xa5,0x7d,0x3c,0x16,0xc1,0x72,0x51,0xb2,0x66,0x45,
+                              0xdf,0x4c,0x2f,0x87,0xeb,0xc0,0x99,0x2a,0xb1,0x77,0xfb,0xa5,0x1d,0xb9,0x2c,0x2a};
+  const uint8_t b_priv[32] = {0x5d,0xab,0x08,0x7e,0x62,0x4a,0x8a,0x4b,0x79,0xe1,0x7f,0x8b,0x83,0x80,0x0e,0xe6,
+                              0x6f,0x3b,0xb1,0x29,0x26,0x18,0xb6,0xfd,0x1c,0x2f,0x8b,0x27,0xff,0x88,0xe0,0xeb};
+  uint8_t a_pub[32], b_pub[32], k1[32], k2[32];
+  crypto_x25519_public_key(a_pub, a_priv);
+  crypto_x25519_public_key(b_pub, b_priv);
+  CHECK(hexs(a_pub, 32) == "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a", "alice public");
+  CHECK(hexs(b_pub, 32) == "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f", "bob public");
+  crypto_x25519(k1, a_priv, b_pub);
+  crypto_x25519(k2, b_priv, a_pub);
+  CHECK(hexs(k1, 32) == "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742", "shared secret");
+  CHECK(std::memcmp(k1, k2, 32) == 0, "both sides agree");
+
+  crypto::Identity id;
+  crypto::identity_from_private(id, a_priv);
+  CHECK(std::memcmp(id.pub, a_pub, 32) == 0, "identity public key");
+  CHECK(crypto::id_hex(id.id).size() == 32, "id is 32 hex chars");
+  uint8_t back[16];
+  CHECK(crypto::id_from_hex(crypto::id_hex(id.id), back) && std::memcmp(back, id.id, 16) == 0, "id hex round trip");
+  CHECK(!crypto::id_from_hex("zz" + crypto::id_hex(id.id).substr(2), back), "non-hex rejected");
+  CHECK(!crypto::id_from_hex("abcd", back), "short id rejected");
+  crypto::Identity other;
+  crypto::identity_generate(other);
+  CHECK(std::memcmp(other.id, id.id, 16) != 0, "different keys, different ids");
+}
+
+// Runs a full handshake over a socketpair-like loopback and returns both channels.
+struct Link {
+  int lfd = -1, cfd = -1, sfd = -1;
+  Link() {
+    uint16_t port = 0;
+    Err e = Err::Ok;
+    lfd = net::listen_tcp(0, &port, e);
+    std::atomic<bool> never{false};
+    cfd = net::connect_tcp("127.0.0.1", port, 2000, never, e);
+    sfd = net::accept_tcp(lfd, never);
+    net::tune(cfd, 3000);
+    net::tune(sfd, 3000);
+  }
+  ~Link() {
+    if (cfd >= 0) ::close(cfd);
+    if (sfd >= 0) ::close(sfd);
+    if (lfd >= 0) ::close(lfd);
+  }
+};
+
+static void test_handshake_and_channel() {
+  std::printf("[secure] handshake, identities, encrypted records, tamper detection\n");
+  crypto::Identity ci, si;
+  crypto::identity_generate(ci);
+  crypto::identity_generate(si);
+  std::atomic<bool> never{false};
+  Link l;
+  HandshakeOpts co, so;
+  co.self = &ci;
+  co.device_name = "Client";
+  so.self = &si;
+  so.device_name = "Server";
+  PeerAuth cpeer, speer;
+  std::unique_ptr<SecureChannel> cch, sch;
+  Err se = Err::Internal;
+  bool v1 = false;
+  std::thread srv([&] { se = handshake_responder(l.sfd, so, speer, never, &sch, &v1); });
+  const Err ce = handshake_initiator(l.cfd, co, cpeer, false, never, &cch);
+  srv.join();
+  CHECK(ce == Err::Ok && se == Err::Ok, "handshake client=%s server=%s", err_name(ce), err_name(se));
+  CHECK(cpeer.id_hex == crypto::id_hex(si.id) && cpeer.device == "Server", "client learned the server identity");
+  CHECK(speer.id_hex == crypto::id_hex(ci.id) && speer.device == "Client", "server learned the client identity");
+  CHECK(!speer.proof_ok, "no proof was sent");
+  if (!cch || !sch) return;
+
+  // both directions, odd sizes, and a write bigger than one record
+  std::vector<uint8_t> msg(300000), got(300000);
+  for (size_t i = 0; i < msg.size(); ++i) msg[i] = static_cast<uint8_t>(i * 7 + 3);
+  std::thread rd([&] {
+    CHECK(sch->recv(l.sfd, got.data(), 5, never) == Err::Ok, "recv 5");
+    CHECK(sch->recv(l.sfd, got.data() + 5, got.size() - 5, never) == Err::Ok, "recv rest");
+  });
+  CHECK(cch->send(l.cfd, msg.data(), 5, never, true) == Err::Ok, "send 5 (more)");
+  CHECK(cch->send(l.cfd, msg.data() + 5, msg.size() - 5, never, false) == Err::Ok, "send rest");
+  rd.join();
+  CHECK(got == msg, "payload survives the round trip");
+  const uint8_t ping[3] = {1, 2, 3};
+  uint8_t pong[3] = {0, 0, 0};
+  CHECK(sch->send(l.sfd, ping, 3, never, false) == Err::Ok, "reply");
+  CHECK(cch->recv(l.cfd, pong, 3, never) == Err::Ok && std::memcmp(ping, pong, 3) == 0, "reverse direction");
+
+  // On the wire the data is not readable: capture raw bytes from a second pair and look for plaintext.
+  {
+    Link w;
+    crypto::Identity a, b;
+    crypto::identity_generate(a);
+    crypto::identity_generate(b);
+    HandshakeOpts ao, bo;
+    ao.self = &a; bo.self = &b;
+    PeerAuth ap, bp;
+    std::unique_ptr<SecureChannel> ach, bch;
+    bool bv1 = false;
+    std::thread t([&] { handshake_responder(w.sfd, bo, bp, never, &bch, &bv1); });
+    handshake_initiator(w.cfd, ao, ap, false, never, &ach);
+    t.join();
+    const char secret[] = "TOP-SECRET-PAYLOAD-0123456789";
+    CHECK(ach->send(w.cfd, secret, sizeof secret, never, false) == Err::Ok, "send secret");
+    uint8_t raw[256];
+    const ssize_t r = ::recv(w.sfd, raw, sizeof raw, 0);  // raw bytes, bypassing the channel
+    CHECK(r > static_cast<ssize_t>(sizeof secret), "record has a length prefix and a tag");
+    bool leaked = false;
+    for (ssize_t i = 0; i + 10 < r; ++i) if (std::memcmp(raw + i, "TOP-SECRET", 10) == 0) leaked = true;
+    CHECK(!leaked, "plaintext visible on the wire!");
+  }
+
+  // Flipping any single bit of a record must be detected.
+  {
+    Link w;
+    crypto::Identity a, b;
+    crypto::identity_generate(a);
+    crypto::identity_generate(b);
+    HandshakeOpts ao, bo;
+    ao.self = &a; bo.self = &b;
+    PeerAuth ap, bp;
+    std::unique_ptr<SecureChannel> ach, bch;
+    bool bv1 = false;
+    std::thread t([&] { handshake_responder(w.sfd, bo, bp, never, &bch, &bv1); });
+    handshake_initiator(w.cfd, ao, ap, false, never, &ach);
+    t.join();
+    const uint8_t data[40] = {9};
+    ach->send(w.cfd, data, sizeof data, never, false);
+    uint8_t raw[128];
+    const ssize_t n = ::recv(w.sfd, raw, sizeof raw, 0);
+    int undetected = 0;
+    for (ssize_t byte = 0; byte < n; ++byte) {
+      // fresh pair per flip so the receiver counter state is clean
+      Link x;
+      crypto::Identity c, d;
+      crypto::identity_generate(c);
+      crypto::identity_generate(d);
+      HandshakeOpts co2, do2;
+      co2.self = &c; do2.self = &d;
+      PeerAuth cp, dp;
+      std::unique_ptr<SecureChannel> cch2, dch2;
+      bool dv1 = false;
+      std::thread t2([&] { handshake_responder(x.sfd, do2, dp, never, &dch2, &dv1); });
+      handshake_initiator(x.cfd, co2, cp, false, never, &cch2);
+      t2.join();
+      cch2->send(x.cfd, data, sizeof data, never, false);
+      uint8_t rec[128];
+      const ssize_t m = ::recv(x.sfd, rec, sizeof rec, 0);
+      rec[byte < m ? byte : 0] ^= 0x01;
+      // feed the damaged record back through a loopback into the channel
+      Link y;
+      // re-handshake is unnecessary: decrypt with the same dch2 by writing to a pipe of our own
+      int pf[2];
+      if (::pipe(pf) != 0) { ++undetected; continue; }
+      ::write(pf[1], rec, static_cast<size_t>(m));
+      ::close(pf[1]);
+      uint8_t out[40];
+      const Err re = dch2->recv(pf[0], out, sizeof out, never);
+      ::close(pf[0]);
+      if (re == Err::Ok) ++undetected;
+    }
+    CHECK(undetected == 0, "%d single-bit flips went unnoticed", undetected);
+  }
+}
+
+static void test_wrong_identity_refused() {
+  std::printf("[secure] a device that answers with the wrong key is refused (no impersonation)\n");
+  crypto::Identity ci, real, impostor;
+  crypto::identity_generate(ci);
+  crypto::identity_generate(real);
+  crypto::identity_generate(impostor);
+  std::atomic<bool> never{false};
+  Link l;
+  HandshakeOpts co, so;
+  co.self = &ci;
+  so.self = &impostor;  // answers, but is not who the client expects
+  co.expect_id = real.id;
+  PeerAuth cp, sp;
+  std::unique_ptr<SecureChannel> cch, sch;
+  bool v1 = false;
+  std::thread srv([&] { handshake_responder(l.sfd, so, sp, never, &sch, &v1); });
+  const Err ce = handshake_initiator(l.cfd, co, cp, false, never, &cch);
+  ::shutdown(l.cfd, SHUT_RDWR);
+  srv.join();
+  CHECK(ce == Err::Auth, "expected Auth, got %s", err_name(ce));
+  CHECK(!cch, "no channel may exist after a failed authentication");
+}
+
+static void test_pairing_proof() {
+  std::printf("[pairing] a correct code makes the scanner trusted; a wrong or missing one does not\n");
+  const uint8_t secret[16] = {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
+  const uint8_t wrong[16] = {9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9};
+  struct Case { const uint8_t* proof; bool expect; const char* what; } cases[] = {
+      {secret, true, "right code"}, {wrong, false, "wrong code"}, {nullptr, false, "no code"}};
+  for (const auto& c : cases) {
+    crypto::Identity ci, si;
+    crypto::identity_generate(ci);
+    crypto::identity_generate(si);
+    std::atomic<bool> never{false};
+    Link l;
+    HandshakeOpts co, so;
+    co.self = &ci;
+    co.pair_secret = c.proof;
+    co.pair_secret_len = c.proof ? 16 : 0;
+    so.self = &si;
+    so.accept_secret.assign(secret, secret + 16);
+    PeerAuth cp, sp;
+    std::unique_ptr<SecureChannel> cch, sch;
+    bool v1 = false;
+    Err se = Err::Internal;
+    std::thread srv([&] { se = handshake_responder(l.sfd, so, sp, never, &sch, &v1); });
+    const Err ce = handshake_initiator(l.cfd, co, cp, false, never, &cch);
+    srv.join();
+    CHECK(ce == Err::Ok && se == Err::Ok, "%s: handshake must still succeed (%s/%s)", c.what, err_name(ce), err_name(se));
+    CHECK(sp.proof_ok == c.expect, "%s: proof_ok=%d", c.what, sp.proof_ok);
+  }
+  // no code on display at all: even a "correct" proof means nothing
+  crypto::Identity ci, si;
+  crypto::identity_generate(ci);
+  crypto::identity_generate(si);
+  std::atomic<bool> never{false};
+  Link l;
+  HandshakeOpts co, so;
+  co.self = &ci; co.pair_secret = secret; co.pair_secret_len = 16;
+  so.self = &si;
+  PeerAuth cp, sp;
+  std::unique_ptr<SecureChannel> cch, sch;
+  bool v1 = false;
+  std::thread srv([&] { handshake_responder(l.sfd, so, sp, never, &sch, &v1); });
+  handshake_initiator(l.cfd, co, cp, false, never, &cch);
+  srv.join();
+  CHECK(!sp.proof_ok, "no code on display: nobody can pair");
+}
+
+static void test_engine_pairing_and_trust() {
+  std::printf("[pairing] engine: scanning the code pairs both ways; trusted senders are accepted without asking\n");
+  Sink rs, ss;
+  Config rc = test_cfg("receiver", false);
+  rc.auto_accept_trusted = true;
+  Engine rx(rc, &rs);
+  Config tc = test_cfg("sender", true);
+  Engine tx(tc, &ss);
+  uint16_t port = 0;
+  const std::string rxdir = make_dir();
+  CHECK(rx.start_receiver(rxdir, 0, &port) == Err::Ok, "start");
+  const std::string secret = "0123456789abcdef";  // 16 bytes
+  rx.set_pairing_secret(secret);
+
+  // the sender app scans the receiver's QR code: pair() with the secret, expecting the receiver's id
+  crypto::Identity self;
+  crypto::identity_generate(self);
+  PeerAuth out;
+  const Err pe = pair_with_peer(self.priv, "Scanner", "127.0.0.1", port, 3000, rx.device_id(),
+                                reinterpret_cast<const uint8_t*>(secret.data()), secret.size(), out);
+  CHECK(pe == Err::Ok, "pair -> %s", err_name(pe));
+  CHECK(out.id_hex == rx.device_id(), "pair returns the receiver id");
+  Event paired;
+  CHECK(rs.wait(EventKind::Paired, 3000, &paired), "receiver did not report Paired");
+  CHECK(paired.peer_id == crypto::id_hex(self.id) && paired.message == "Scanner", "paired event: %s / %s",
+        paired.peer_id.c_str(), paired.message.c_str());
+
+  // a probe returns the id and name without pairing or transferring anything
+  PeerAuth probed;
+  CHECK(probe_peer(self.priv, "Scanner", "127.0.0.1", port, 3000, rx.device_id(), probed) == Err::Ok, "probe");
+  CHECK(probed.device == "receiver" && probed.id_hex == rx.device_id(), "probe result %s/%s", probed.device.c_str(), probed.id_hex.c_str());
+  PeerAuth bad;
+  CHECK(probe_peer(self.priv, "Scanner", "127.0.0.1", port, 3000, crypto::id_hex(self.id), bad) == Err::Auth,
+        "probe with the wrong expected id must fail with Auth");
+
+  // the paired device sends a file; the receiver is not on auto-accept, but trusts the sender
+  // (the engine "tx" has its own identity, so tell the receiver to trust THAT identity)
+  rx.set_trusted({tx.device_id()});
+  const std::string src = make_dir() + "/trusted.bin";
+  make_file(src, 300 * 1024, 11);
+  const uint64_t id = tx.send_file("127.0.0.1", port, src, "trusted.bin", rx.device_id());
+  CHECK(id != 0, "send");
+  Event rc2;
+  CHECK(rs.wait(EventKind::Completed, 10000, &rc2), "trusted sender should not need approval");
+  CHECK(rs.count(EventKind::IncomingOffer) == 0, "no approval prompt for a trusted device");
+  CHECK(files_equal(src, rc2.name), "content");
+
+  // an untrusted sender still gets the prompt, flagged untrusted
+  Sink rs2, ss2;
+  Engine rx2(rc, &rs2), tx2(tc, &ss2);
+  uint16_t port2 = 0;
+  CHECK(rx2.start_receiver(make_dir(), 0, &port2) == Err::Ok, "start2");
+  const uint64_t id2 = tx2.send_file("127.0.0.1", port2, src, "u.bin", "");
+  CHECK(id2 != 0, "send2");
+  Event offer;
+  CHECK(rs2.wait(EventKind::IncomingOffer, 5000, &offer), "untrusted sender must be asked");
+  CHECK(!offer.trusted && offer.peer_id == tx2.device_id(), "offer trust=%d id=%s", offer.trusted, offer.peer_id.c_str());
+  rx2.respond(id2, false);
+  CHECK(ss2.wait(EventKind::Failed, 8000), "declined");
+}
+
+static void test_sender_pins_receiver_identity() {
+  std::printf("[secure] a sender that knows the receiver's id refuses a different device at that address\n");
+  Sink rs, ss;
+  Engine rx(test_cfg("receiver", true), &rs);
+  Engine tx(test_cfg("sender", true), &ss);
+  uint16_t port = 0;
+  CHECK(rx.start_receiver(make_dir(), 0, &port) == Err::Ok, "start");
+  crypto::Identity someone_else;
+  crypto::identity_generate(someone_else);
+  const std::string src = make_dir() + "/pin.bin";
+  make_file(src, 50 * 1024, 5);
+  const uint64_t id = tx.send_file("127.0.0.1", port, src, "pin.bin", crypto::id_hex(someone_else.id));
+  CHECK(id != 0, "send");
+  Event fe;
+  CHECK(ss.wait(EventKind::Failed, 8000, &fe), "must fail");
+  CHECK(fe.err == Err::Auth, "expected Auth, got %s", err_name(fe.err));
+  CHECK(ss.count(EventKind::Retrying) == 0, "an identity failure must never be retried");
+  CHECK(rs.count(EventKind::Completed) == 0 && rs.count(EventKind::IncomingOffer) == 0, "nothing may reach the receiver");
+}
+
+static void test_v1_peer_is_told_to_update() {
+  std::printf("[compat] an old v1 sender gets a readable 'update' message instead of silence\n");
   Rig r;
   Err e = Err::Ok;
   std::atomic<bool> never{false};
   const int fd = net::connect_tcp("127.0.0.1", r.port, 2000, never, e);
   CHECK(fd >= 0, "connect");
-  proto::Hello hello;
-  hello.device = "Scanner Phone";
-  CHECK(proto::send_hello(fd, proto::Msg::Hello, hello, never) == Err::Ok, "send hello");
-  proto::Header h;
-  uint8_t buf[proto::kMaxControl];
-  std::string fm;
-  CHECK(proto::read_expect(fd, proto::Msg::HelloAck, h, buf, sizeof buf, never, &fm) == Err::Ok, "hello ack");
-  Event ev;
-  CHECK(r.rs.wait(EventKind::PeerSeen, 3000, &ev), "no PeerSeen event");
-  CHECK(ev.name == "127.0.0.1", "ip '%s'", ev.name.c_str());
-  CHECK(ev.message == "Scanner Phone", "device '%s'", ev.message.c_str());
-  CHECK(ev.transfer_id == 0, "must not look like a transfer");
+  // A v1 hello, exactly as the old app sent it.
+  proto::Writer w;
+  w.u32(0);
+  w.str("Old Phone");
+  uint8_t head[proto::kHeaderSize];
+  put_le32_test(head, kMagic);
+  head[4] = 1;
+  head[5] = 1;  // Hello
+  head[6] = head[7] = 0;
+  put_le32_test(head + 8, w.size());
+  put_le32_test(head + 12, 0);
+  CHECK(net::send_all(fd, head, sizeof head, never, true) == Err::Ok, "send head");
+  CHECK(net::send_all(fd, w.data(), w.size(), never) == Err::Ok, "send body");
+  uint8_t reply[proto::kHeaderSize];
+  CHECK(net::recv_all(fd, reply, sizeof reply, never) == Err::Ok, "reply header");
+  CHECK(reply[4] == 1 && reply[5] == static_cast<uint8_t>(proto::Msg::Reject), "a v1 Reject frame (v=%d type=%d)", reply[4], reply[5]);
+  uint8_t body[proto::kMaxControl];
+  const uint32_t len = static_cast<uint32_t>(reply[8]) | (static_cast<uint32_t>(reply[9]) << 8);
+  CHECK(len > 0 && len < sizeof body, "body length %u", len);
+  CHECK(net::recv_all(fd, body, len, never) == Err::Ok, "reply body");
+  proto::Fault f;
+  CHECK(proto::decode_fault(body, len, f) && f.msg.find("Update") != std::string::npos, "message '%s'", f.msg.c_str());
+  CHECK(r.rs.count(EventKind::IncomingOffer) == 0, "nothing reaches the app");
   ::close(fd);
+}
+
+static void test_garbage_and_truncated_handshakes() {
+  std::printf("[secure] garbage, truncated and replayed handshakes never produce events or crashes\n");
+  Rig r;
+  std::atomic<bool> never{false};
+  auto connect = [&]() {
+    Err e = Err::Ok;
+    return net::connect_tcp("127.0.0.1", r.port, 2000, never, e);
+  };
+  { int fd = connect(); const uint8_t junk[64] = {0xde,0xad,0xbe,0xef}; ::send(fd, junk, sizeof junk, 0); ::close(fd); }
+  { int fd = connect(); ::close(fd); }
+  {  // a valid Hs1 header then nothing
+    int fd = connect();
+    uint8_t head[proto::kHeaderSize];
+    proto::put_header(head, proto::Msg::Hs1, 32, 0);
+    ::send(fd, head, sizeof head, 0);
+    ::close(fd);
+  }
+  {  // a valid Hs1 with a low-order public key (all zero): the DH result is all-zero and must be refused
+    int fd = connect();
+    uint8_t buf[proto::kHeaderSize + 32] = {0};
+    proto::put_header(buf, proto::Msg::Hs1, 32, 0);
+    ::send(fd, buf, sizeof buf, 0);
+    uint8_t reply[2048];
+    ::recv(fd, reply, sizeof reply, 0);  // either closes or answers; it must not complete a handshake
+    ::close(fd);
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  CHECK(r.rs.count(EventKind::PeerSeen) == 0 && r.rs.count(EventKind::IncomingOffer) == 0, "no event from broken handshakes");
+  // and the receiver still works afterwards
+  const std::string src = make_dir() + "/ok.bin";
+  make_file(src, 20 * 1024, 2);
+  const uint64_t id = r.tx->send_file("127.0.0.1", r.port, src, "ok.bin", "");
+  CHECK(id != 0, "send");
+  CHECK(r.ss.wait(EventKind::Completed, 8000), "receiver must keep working after garbage");
 }
 
 int main() {
@@ -628,6 +1052,15 @@ int main() {
   test_offline_patience_expires();
   test_peer_address_update();
   test_peer_seen_event();
+  test_known_answers();
+  test_crypto_vectors();
+  test_handshake_and_channel();
+  test_wrong_identity_refused();
+  test_pairing_proof();
+  test_engine_pairing_and_trust();
+  test_sender_pins_receiver_identity();
+  test_v1_peer_is_told_to_update();
+  test_garbage_and_truncated_handshakes();
   std::printf(g_fail ? "\n%d CHECK(S) FAILED\n" : "\nALL PASSED\n", g_fail);
   return g_fail ? 1 : 0;
 }

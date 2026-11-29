@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22.1)
-project(share64_core LANGUAGES CXX)
+project(share64_core LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -14,10 +14,12 @@ set(S64_SOURCES
     src/net.cpp
     src/protocol.cpp
     src/receiver.cpp
+    src/secure.cpp
     src/sender.cpp
     src/session.cpp
     src/sha256.cpp
-    src/sha256_arm.cpp)
+    src/sha256_arm.cpp
+    third_party/monocypher/monocypher.c)
 
 # ARMv8 SHA-256 instructions: only this translation unit gets the crypto flag; use is runtime-gated.
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64" OR ANDROID_ABI STREQUAL "arm64-v8a")
@@ -25,7 +27,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64" OR ANDROID_ABI STREQUAL "arm64
 endif()
 
 function(s64_common_options target)
-  target_include_directories(${target} PUBLIC include PRIVATE src)
+  target_include_directories(${target} PUBLIC include PRIVATE src third_party/monocypher)
   target_compile_definitions(${target} PRIVATE _FILE_OFFSET_BITS=64)
   target_compile_options(${target} PRIVATE -O3 -Wall -Wextra -Wno-unused-parameter
                                          -ffunction-sections -fdata-sections)

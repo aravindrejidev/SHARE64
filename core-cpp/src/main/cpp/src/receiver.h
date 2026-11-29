@@ -13,9 +13,11 @@
 
 namespace s64 {
 
+class SecureContext;
+
 class Receiver {
  public:
-  Receiver(const Config& cfg, EventSink* sink) : cfg_(cfg), sink_(sink) {}
+  Receiver(const Config& cfg, EventSink* sink, SecureContext* sec) : cfg_(cfg), sink_(sink), sec_(sec) {}
   ~Receiver() { stop(); }
 
   // port 0 = ephemeral. Incoming files are finalized into `dir`; partials live in dir/.share64.
@@ -37,6 +39,7 @@ class Receiver {
 
   Config cfg_;
   EventSink* sink_;
+  SecureContext* sec_;
   std::string dir_;
   int lfd_ = -1;
   std::atomic<bool> stop_{true};

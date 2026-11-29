@@ -12,6 +12,8 @@
 
 namespace s64 {
 
+class SecureContext;
+
 struct SendJob {
   uint64_t id = 0;
   std::string host;  // guarded by addr_mu (update_peer can change it between attempts)
@@ -26,6 +28,7 @@ struct SendJob {
   int64_t mtime_ms = 0;
   Config cfg;
   EventSink* sink = nullptr;
+  SecureContext* sec = nullptr;  // owned by the Engine, outlives every job
   SessionCtl ctl;
   std::atomic<uint64_t> done_bytes{0};      // absolute, wire level
   std::atomic<uint64_t> verified_bytes{0};  // absolute, receiver-confirmed
@@ -39,7 +42,7 @@ Err run_send_attempt(SendJob& job);
 
 class Sender {
  public:
-  Sender(const Config& cfg, EventSink* sink) : cfg_(cfg), sink_(sink) {}
+  Sender(const Config& cfg, EventSink* sink, SecureContext* sec) : cfg_(cfg), sink_(sink), sec_(sec) {}
   ~Sender() { cancel_all(); }
 
   // Takes ownership of file_fd. Returns the (deterministic) transfer id, or 0 on immediate failure.
@@ -58,6 +61,7 @@ class Sender {
 
   Config cfg_;
   EventSink* sink_;
+  SecureContext* sec_;
   std::mutex mu_;
   std::vector<std::unique_ptr<SendJob>> jobs_;
   std::atomic<bool> net_up_{true};

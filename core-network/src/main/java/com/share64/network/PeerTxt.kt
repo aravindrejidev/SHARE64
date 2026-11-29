@@ -3,7 +3,8 @@ package com.share64.network
 /** DNS-SD service type and TXT record codec ("id", "n", "t", "v"). Pure Kotlin. */
 object PeerTxt {
     const val SERVICE_TYPE = "_share64._tcp"
-    const val PROTOCOL_VERSION = 1
+    /** 2 = encrypted and authenticated (version 1 was plain TCP and can no longer talk to this app). */
+    const val PROTOCOL_VERSION = 2
     const val MAX_NAME_CHARS = 48
     private const val MAX_NAME_BYTES = 96
 

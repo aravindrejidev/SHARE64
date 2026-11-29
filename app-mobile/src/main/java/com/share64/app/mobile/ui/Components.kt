@@ -320,7 +320,7 @@ private fun SharingSwitchRow(checked: Boolean, tint: Color, onChange: (Boolean) 
 
 /** A device as a colour-blocked card. [index] picks the colour and staggers the entrance. */
 @Composable
-fun DeviceCard(peer: PeerDevice, onClick: () -> Unit, modifier: Modifier = Modifier, index: Int = 0) {
+fun DeviceCard(peer: PeerDevice, onClick: () -> Unit, modifier: Modifier = Modifier, index: Int = 0, paired: Boolean = false) {
     val p = cardPalette(index)
     BouncyCard(
         onClick = onClick,
@@ -343,7 +343,7 @@ fun DeviceCard(peer: PeerDevice, onClick: () -> Unit, modifier: Modifier = Modif
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(peer.displayName, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(
-                    text = if (peer.reachable) "${typeLabel(peer.type)} · ${peer.host}" else "Not responding",
+                    text = if (peer.reachable) "${typeLabel(peer.type)} · ${peer.host}" + if (paired) " · Paired" else "" else "Not responding",
                     style = MaterialTheme.typography.bodySmall,
                     color = p.onContainer.copy(alpha = 0.72f),
                     maxLines = 1,
@@ -527,11 +527,19 @@ fun OfferDialog(offer: IncomingOffer, onAccept: () -> Unit, onDecline: () -> Uni
         },
         title = { Text("Incoming file", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center) },
         text = {
-            Text(
-                "${offer.sender} wants to send you “${offer.fileName}” (${offer.size}).",
-                style = MaterialTheme.typography.bodyLarge,
-                textAlign = TextAlign.Center,
-            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "${offer.sender} wants to send you “${offer.fileName}” (${offer.size}).",
+                    style = MaterialTheme.typography.bodyLarge,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    if (offer.trusted) "Paired device" else "Not paired. Accept only if you know who this is.",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (offer.trusted) scheme.primary else scheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
         },
         confirmButton = { ExpressiveButton(onClick = onAccept) { Text("Accept") } },
         dismissButton = { ExpressiveButton(onClick = onDecline, kind = ButtonKind.Tonal) { Text("Decline") } },

@@ -11,10 +11,13 @@
 #include <cstring>
 #include <ctime>
 
+#include "conn.h"
 #include "net.h"
 #include "protocol.h"
+#include "secure.h"
 #include "share64/sha256.h"
 #include "sync.h"
+#include "trust.h"
 #include "util.h"
 
 namespace s64 {
@@ -411,6 +414,7 @@ Err Receiver::serve(Session& s, ServeState& st) {
   const int fd = s.fd;
   net::tune(fd, cfg_.io_timeout_ms, cfg_.keepalive_idle_s, cfg_.keepalive_interval_s, cfg_.keepalive_count);
   ctl.bind(fd, nullptr);
+  Conn conn(fd);
 
   uint8_t cbuf[proto::kMaxControl];
   proto::Header h;
@@ -420,17 +424,31 @@ Err Receiver::serve(Session& s, ServeState& st) {
     return ctl.err();
   };
   auto reject = [&](Err code, const char* m) -> Err {
-    proto::send_fault(fd, proto::Msg::Reject, code, m, ab);
+    proto::send_fault(conn, proto::Msg::Reject, code, m, ab);
     return bail(code, m);
   };
 
-  Err e = proto::read_expect(fd, proto::Msg::Hello, h, cbuf, sizeof cbuf, ab, &fm);
-  if (e != Err::Ok) return bail(e);
-  proto::Hello hello;
-  if (!proto::decode_hello(cbuf, h.length, hello)) return bail(Err::Protocol);
-  proto::Hello mine;
-  mine.device = cfg_.device_name;
-  if ((e = proto::send_hello(fd, proto::Msg::HelloAck, mine, ab)) != Err::Ok) return bail(e);
+  // Authenticated key exchange first: nothing is read from the peer before it succeeds, and every
+  // frame after it is encrypted. A device that still speaks v1 is told to update.
+  HandshakeOpts ho;
+  ho.self = &sec_->self;
+  ho.device_name = cfg_.device_name;
+  ho.accept_secret = sec_->pairing_secret();
+  PeerAuth peer;
+  bool peer_v1 = false;
+  {
+    std::unique_ptr<SecureChannel> channel;
+    Err he = handshake_responder(fd, ho, peer, ab, &channel, &peer_v1);
+    if (he != Err::Ok) {
+      if (peer_v1) reject_v1_peer(fd, ab);
+      return bail(he);
+    }
+    conn.secure_with(std::move(channel));
+  }
+  Err e = Err::Ok;
+  const bool pairing_proved = peer.proof_ok;
+  if (pairing_proved) sec_->add_trusted(peer.id_hex);  // they scanned our code: this connection counts as trusted
+  const bool trusted = sec_->is_trusted(peer.id_hex);
 
   {
     // Tell the host app who is knocking, so it can add (and reverse-probe) devices it has not met:
@@ -438,12 +456,21 @@ Err Receiver::serve(Session& s, ServeState& st) {
     const std::string ip = net::peer_ipv4(fd);
     if (!ip.empty()) {
       Event seen = make_event(EventKind::PeerSeen, 0, Direction::Receive, ip, 0);
-      seen.message = hello.device;
+      seen.message = peer.device;
+      seen.peer_id = peer.id_hex;
+      seen.trusted = trusted;
       emit(seen);
+      if (pairing_proved) {
+        Event paired = make_event(EventKind::Paired, 0, Direction::Receive, ip, 0);
+        paired.message = peer.device;
+        paired.peer_id = peer.id_hex;
+        paired.trusted = true;
+        emit(paired);
+      }
     }
   }
 
-  e = proto::read_expect(fd, proto::Msg::Offer, h, cbuf, sizeof cbuf, ab, &fm);
+  e = proto::read_expect(conn, proto::Msg::Offer, h, cbuf, sizeof cbuf, ab, &fm);
   if (e != Err::Ok) return bail(e);
   proto::Offer off;
   if (!proto::decode_offer(cbuf, h.length, off)) return bail(Err::Protocol);
@@ -481,9 +508,11 @@ Err Receiver::serve(Session& s, ServeState& st) {
     if (!old->finished.load()) return reject(Err::Busy, "previous connection still closing");
   }
 
-  if (!cfg_.auto_accept) {
+  if (!(cfg_.auto_accept || (cfg_.auto_accept_trusted && trusted))) {
     Event ev = make_event(EventKind::IncomingOffer, off.id, Direction::Receive, name, off.size);
-    ev.message = hello.device;
+    ev.message = peer.device;
+    ev.peer_id = peer.id_hex;
+    ev.trusted = trusted;
     emit(ev);
     const int64_t until = now_ms() + cfg_.offer_timeout_ms;
     std::unique_lock<std::mutex> lk(s.dm);
@@ -507,8 +536,8 @@ Err Receiver::serve(Session& s, ServeState& st) {
     proto::Accept a;
     a.id = off.id;
     a.resume = 0;
-    if ((e = proto::send_accept(fd, a, ab)) != Err::Ok) return bail(e);
-    proto::send_done(fd, root, ab);
+    if ((e = proto::send_accept(conn, a, ab)) != Err::Ok) return bail(e);
+    proto::send_done(conn, root, ab);
     Event ev = make_event(EventKind::Completed, off.id, Direction::Receive, fp, 0);
     ev.message = to_hex(root, kHashLen);
     emit(ev);
@@ -523,7 +552,7 @@ Err Receiver::serve(Session& s, ServeState& st) {
   proto::Accept acc;
   acc.id = off.id;
   acc.resume = base;
-  if ((e = proto::send_accept(fd, acc, ab)) != Err::Ok) return bail(e);
+  if ((e = proto::send_accept(conn, acc, ab)) != Err::Ok) return bail(e);
 
   uint8_t root[kHashLen];
   std::string final_path;
@@ -542,13 +571,13 @@ Err Receiver::serve(Session& s, ServeState& st) {
     ev.done = ev.verified = off.size;
     ev.message = to_hex(root, kHashLen);
     emit(ev);
-    proto::send_done(fd, root, ab);  // best effort: if it is lost, a re-offer is answered from the meta
+    proto::send_done(conn, root, ab);  // best effort: if it is lost, a re-offer is answered from the meta
     return Err::Ok;
   };
 
   if (already_done) {
     if ((e = st.store.root(root)) != Err::Ok) return bail(e);
-    proto::send_done(fd, root, ab);
+    proto::send_done(conn, root, ab);
     return Err::Ok;
   }
 
@@ -608,7 +637,7 @@ Err Receiver::serve(Session& s, ServeState& st) {
       if (!wait_ge(sl.state, slot_target(rel, S, kDone), ab)) return;
       Err ce = st.store.commit(i, sl.hash);
       if (ce != Err::Ok) { ctl.fail(ce, "resume metadata write failed"); return; }
-      ce = proto::send_ack(fd, static_cast<uint32_t>(i), ab);
+      ce = proto::send_ack(conn, static_cast<uint32_t>(i), ab);
       if (ce != Err::Ok) { ctl.fail(ce, "ack send failed"); return; }
       s.verified_bytes.store(std::min<uint64_t>(off.size, (i + 1) * chunk), std::memory_order_relaxed);
       sl.state.store(4u * static_cast<uint32_t>(rel / S + 1), std::memory_order_release);
@@ -623,7 +652,7 @@ Err Receiver::serve(Session& s, ServeState& st) {
     const uint64_t rel = i - base;
     Slot& sl = pool.at(rel);
     proto::Header ch;
-    Err re = proto::read_header(fd, ch, ab);
+    Err re = proto::read_header(conn, ch, ab);
     if (re != Err::Ok) { ctl.fail(re, "connection lost"); break; }
     const uint64_t n = std::min<uint64_t>(chunk, off.size - i * chunk);
     if (ch.type != static_cast<uint8_t>(proto::Msg::Chunk) || ch.aux != static_cast<uint32_t>(i) ||
@@ -637,14 +666,14 @@ Err Receiver::serve(Session& s, ServeState& st) {
     bool bad = false;
     while (left) {
       const size_t piece = static_cast<size_t>(std::min<uint64_t>(left, kPiece));
-      re = net::recv_all(fd, p, piece, ab);
+      re = conn.recv(p, piece, ab);
       if (re != Err::Ok) { ctl.fail(re, "connection lost"); bad = true; break; }
       s.done_bytes.fetch_add(piece, std::memory_order_relaxed);
       p += piece;
       left -= piece;
     }
     if (bad) break;
-    re = net::recv_all(fd, sl.hash, kHashLen, ab);
+    re = conn.recv(sl.hash, kHashLen, ab);
     if (re != Err::Ok) { ctl.fail(re, "connection lost"); break; }
     sl.len = static_cast<uint32_t>(n);
     sl.state.store(slot_target(rel, S, kFull), std::memory_order_release);
