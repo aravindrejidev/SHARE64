@@ -1,5 +1,11 @@
 package com.share64.app.mobile.ui
 
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,12 +25,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.share64.app.core.ReceivedNote
+import com.share64.app.core.TextNotes
 import com.share64.app.core.TransferItem
 import com.share64.app.mobile.IncomingOffer
 import com.share64.app.mobile.MainUiState
@@ -47,6 +57,7 @@ fun ReceiveScreen(
     onTurnOnSharing: () -> Unit,
 ) {
     val context = LocalContext.current
+    val notes by vm.notes.collectAsStateWithLifecycle()
     val incoming: List<TransferItem> = state.transfers.filter { !it.isSend && it.state != TransferState.OFFERED }
     LazyVerticalGrid(
         columns = GridCells.Fixed(1),
@@ -103,7 +114,88 @@ fun ReceiveScreen(
             }
         }
 
+        if (notes.isNotEmpty()) {
+            item(key = "notes-title") {
+                SectionHeader("Received text", count = notes.size)
+            }
+            itemsIndexed(notes, key = { _, n -> "note-${n.id}" }) { index, note ->
+                NoteCard(
+                    note = note,
+                    index = index,
+                    modifier = Modifier.animateItem(),
+                    onCopy = {
+                        copyText(context, note.text)
+                        vm.postMessage("Copied")
+                    },
+                    onOpenLink = { link ->
+                        if (!openLink(context, link)) vm.postMessage("No app can open this link")
+                    },
+                    onDismiss = { vm.dismissNote(note.id) },
+                )
+            }
+        }
+
         transferItems("Transfers", incoming, vm, context)
+    }
+}
+
+/** A text or link from another device, shown as plain text. A link opens only when the person taps it. */
+@Composable
+private fun NoteCard(
+    note: ReceivedNote,
+    index: Int,
+    onCopy: () -> Unit,
+    onOpenLink: (String) -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = cardPalette(index + 1)
+    val link = TextNotes.firstLink(note.text)
+    BouncyCard(
+        onClick = null,
+        modifier = modifier.fillMaxWidth().popIn(index),
+        color = p.container,
+        contentColor = p.onContainer,
+        restRadius = 36.dp,
+    ) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                CookieBadge(size = 48.dp, color = p.accent, lobes = 8, amplitude = 0.07f) {
+                    Icon(ShareIcons.Link, contentDescription = null, tint = p.onAccent, modifier = Modifier.size(24.dp))
+                }
+                Text(
+                    "Text from ${note.sender}",
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Text(note.text, style = MaterialTheme.typography.bodyLarge, maxLines = 8, overflow = TextOverflow.Ellipsis)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                ExpressiveButton(onClick = onDismiss, kind = ButtonKind.Text) { Text("Dismiss") }
+                ExpressiveButton(onClick = onCopy, kind = if (link == null) ButtonKind.Filled else ButtonKind.Tonal) { Text("Copy") }
+                if (link != null) {
+                    ExpressiveButton(onClick = { onOpenLink(link) }) { Text("Open link") }
+                }
+            }
+        }
+    }
+}
+
+private fun copyText(context: Context, text: String) {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    clipboard.setPrimaryClip(ClipData.newPlainText("SHARE64", text))
+}
+
+/** Opens a web link in the person's browser. Only http and https links are ever passed in. */
+private fun openLink(context: Context, link: String): Boolean {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(link)).addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    return try {
+        context.startActivity(intent)
+        true
+    } catch (_: ActivityNotFoundException) {
+        false
     }
 }
 

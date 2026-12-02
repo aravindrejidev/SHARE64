@@ -57,6 +57,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.share64.app.core.AppInfo
@@ -82,6 +83,7 @@ fun TvHomeScreen(vm: TvViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
     val settings by vm.settingsState.collectAsStateWithLifecycle()
     val pairedCount by vm.pairedCount.collectAsStateWithLifecycle()
+    val notes by vm.notes.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var showSettings by remember { mutableStateOf(false) }
     var showQr by remember { mutableStateOf(false) }
@@ -257,6 +259,30 @@ fun TvHomeScreen(vm: TvViewModel) {
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 14.dp),
                 )
+            }
+        }
+    }
+
+    // A text or link from another device (after any file offer has been answered).
+    notes.firstOrNull()?.takeIf { state.offer == null }?.let { note ->
+        val closeFocus = remember(note.id) { FocusRequester() }
+        TvDialog(onDismiss = { vm.dismissNote(note.id) }) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                CookieBadge(size = 72.dp, color = MaterialTheme.colorScheme.tertiary, lobes = 9, amplitude = 0.09f, spin = true) {
+                    Icon(
+                        TvIcons.Link,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onTertiary,
+                        modifier = Modifier.size(34.dp),
+                    )
+                }
+                Text("Text from ${note.sender}", style = MaterialTheme.typography.headlineMedium)
+            }
+            Text(note.text, style = MaterialTheme.typography.titleMedium, maxLines = 12, overflow = TextOverflow.Ellipsis)
+            TvButton("Close", onClick = { vm.dismissNote(note.id) }, primary = true, modifier = Modifier.focusRequester(closeFocus))
+            LaunchedEffect(note.id) {
+                delay(150)
+                runCatching { closeFocus.requestFocus() }
             }
         }
     }

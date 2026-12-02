@@ -248,6 +248,8 @@ class TransferEngine(
                 EventKind.CANCELLED -> TransferState.CANCELLED
                 EventKind.LISTENING, EventKind.PEER_SEEN, EventKind.PAIRED -> old?.state ?: TransferState.ACTIVE // all return before this point
             }
+            // Receive-side offer and start events say who is sending (also when the transfer was accepted automatically).
+            val carriesPeer = ev.kind == EventKind.INCOMING_OFFER || (ev.kind == EventKind.STARTED && ev.direction == Direction.RECEIVE)
             val receivedPath = if (ev.kind == EventKind.COMPLETED && ev.direction == Direction.RECEIVE) ev.name else null
             val displayName = when {
                 receivedPath != null -> File(receivedPath).name
@@ -264,12 +266,12 @@ class TransferEngine(
                 bytesPerSecond = if (state == TransferState.ACTIVE) ev.bytesPerSecond else 0L,
                 state = state,
                 error = ev.error,
-                message = if (ev.kind == EventKind.INCOMING_OFFER) "" else ev.message,
+                message = if (carriesPeer) "" else ev.message,
                 attempt = if (ev.attempt > 0) ev.attempt else old?.attempt ?: 0,
                 savedPath = receivedPath ?: old?.savedPath,
-                peerName = if (ev.kind == EventKind.INCOMING_OFFER) ev.message else old?.peerName,
-                peerId = if (ev.kind == EventKind.INCOMING_OFFER) ev.peerId.ifEmpty { null } else old?.peerId,
-                trusted = if (ev.kind == EventKind.INCOMING_OFFER) ev.trusted else old?.trusted ?: false,
+                peerName = if (carriesPeer && ev.message.isNotEmpty()) ev.message else old?.peerName,
+                peerId = if (carriesPeer && ev.peerId.isNotEmpty()) ev.peerId else old?.peerId,
+                trusted = if (carriesPeer) ev.trusted else old?.trusted ?: false,
             )
             map + (ev.transferId to snap)
         }

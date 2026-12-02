@@ -2,12 +2,15 @@ package com.share64.app.mobile
 
 import android.app.Application
 import android.content.Intent
+import android.os.Build
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.share64.app.core.AppSettings
 import com.share64.app.core.DownloadLocations
 import com.share64.app.core.Formatting
+import com.share64.app.core.AppInfo
+import com.share64.app.core.DebugReport
 import com.share64.app.core.OutgoingFile
 import com.share64.app.core.OutgoingFiles
 import com.share64.app.core.PortRules
@@ -15,6 +18,8 @@ import com.share64.app.core.SavedFile
 import com.share64.app.core.ShareRuntime
 import com.share64.app.core.ShareService
 import com.share64.app.core.ThemeMode
+import com.share64.app.core.ReceivedNote
+import com.share64.app.core.TextNotes
 import com.share64.app.core.TransferItem
 import com.share64.app.core.TransferPresenter
 import com.share64.app.core.WebDownloadException
@@ -52,6 +57,10 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /** [trusted]: the sender is one of our paired devices (its identity was verified when it was paired). */
 data class IncomingOffer(val id: Long, val fileName: String, val sender: String, val size: String, val trusted: Boolean = false)
@@ -183,7 +192,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val node = nodeAndPaired.first
         val ordered = TransferPresenter.order(node.transfers.values)
         val waiting = ordered.filter { it.state == TransferState.OFFERED }
-            .map { IncomingOffer(it.id, it.name, it.peerName ?: "another device", Formatting.bytes(it.totalBytes), it.trusted) }
+            .map {
+                val shown = if (TextNotes.isNote(it.name)) "a text message" else it.name
+                IncomingOffer(it.id, shown, it.peerName ?: "another device", Formatting.bytes(it.totalBytes), it.trusted)
+            }
         val offer = waiting.firstOrNull()
         MainUiState(
             ready = node.ready,
@@ -411,6 +423,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     init {
         // Someone scanned our QR code and proved it: say so.
         viewModelScope.launch { pairingEvents.collect { postMessage("Paired with ${it.name}") } }
+        // Texts received while the app was closed are still there; notes made for sending are cleaned up.
+        viewModelScope.launch(Dispatchers.IO) {
+            ShareRuntime.initNotes(appContext)
+            OutgoingFiles.purgeOldNotes(appContext)
+        }
     }
 
     private fun setWeb(state: WebDownloadUi) {
@@ -617,6 +634,80 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         settings.autoAcceptTrusted = enabled
         _settings.value = readSettings()
         ShareService.restart(appContext)
+    }
+
+    /** Texts and links received from other devices, newest first (the Receive screen shows them). */
+    val notes: StateFlow<List<ReceivedNote>> = ShareRuntime.notes
+
+    fun dismissNote(id: Long) = ShareRuntime.dismissNote(id)
+
+    /** A typed or shared text or link joins the selection on the Send screen, like a file. */
+    fun addNote(text: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val note = OutgoingFiles.fromText(appContext, text)
+            if (note == null) {
+                _messages.send(if (text.isBlank()) "Nothing to send" else "That text is too long (the limit is 64 KB)")
+            } else {
+                pending.value = pending.value + note
+            }
+        }
+    }
+
+    /** Text shared into SHARE64 from another app's share sheet (a link from the browser, say). */
+    fun onSharedText(text: String) {
+        targetPeer = null
+        addNote(text)
+    }
+
+    /**
+     * What a person can send along when something does not work: versions, settings, what the app sees on
+     * the network and how transfers ended, plus the tail of the app's own log. No file or device names.
+     */
+    suspend fun buildDebugReport(): String = withContext(Dispatchers.IO) {
+        val s = state.value
+        val build = AppInfo.read(appContext)
+        val set = readSettings()
+        val snapshots = ShareRuntime.node.value?.transfers?.value?.values.orEmpty()
+        DebugReport.format(
+            DebugReport.Input(
+                generatedAt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date()),
+                appVersion = "${build.versionName} (${build.versionCode})",
+                device = "${Build.MANUFACTURER} ${Build.MODEL}",
+                android = "${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
+                abis = Build.SUPPORTED_ABIS.joinToString(", "),
+                settings = listOf(
+                    "port" to set.port.toString(),
+                    "receive in background" to set.receiveInBackground.toString(),
+                    "accept from anyone" to set.autoAccept.toString(),
+                    "accept from paired devices" to set.autoAcceptTrusted.toString(),
+                    "custom download folder" to set.customDownloadFolder.toString(),
+                ),
+                state = listOf(
+                    "sharing" to s.sharingEnabled.toString(),
+                    "listening port" to (if (s.port > 0) s.port.toString() else "none"),
+                    "addresses" to s.addresses.joinToString(", ").ifEmpty { "none" },
+                    "discovery" to (s.status::class.simpleName ?: "unknown"),
+                ),
+                peers = s.peers.map {
+                    DebugReport.Peer(it.type.name.lowercase(), it.protocolVersion, it.reachable, it.identityId in s.pairedIds, it.manual)
+                },
+                transfers = snapshots.map {
+                    DebugReport.Transfer(it.direction.name.lowercase(), it.state.name, it.error.name, it.attempt, it.doneBytes, it.totalBytes)
+                },
+                pairedCount = s.pairedIds.size,
+                logLines = readLogTail(),
+            ),
+        )
+    }
+
+    /** The last lines of this app's own log (Android only lets an app read its own). Empty if unavailable. */
+    private fun readLogTail(): List<String> = try {
+        val process = ProcessBuilder("logcat", "-d", "-t", "400", "-v", "time").redirectErrorStream(true).start()
+        // a stuck logcat must never hang the screen
+        Thread { Thread.sleep(3_000); process.destroy() }.apply { isDaemon = true }.start()
+        process.inputStream.bufferedReader().useLines { it.toList() }.takeLast(400)
+    } catch (_: Exception) {
+        emptyList()
     }
 
     /** Stops trusting a paired device. It can pair again by scanning a code. */

@@ -21,6 +21,14 @@
 - **Built-in file browser** made for the remote. Pick files from internal storage, USB drives and SD cards, even on TVs and Fire TV boxes that have no system file picker.
 - **Share with anyone on the TV**: it shows a QR code, a phone scans it with its normal camera and downloads in the browser. Allow or Decline with the remote.
 
+**Send text and links**
+- On the Send screen, **Text** lets you type or paste a message or a link and send it to a device like a file. A link shared from your browser's share sheet to SHARE64 works the same way.
+- The other device shows it on the Receive screen with **Copy** and **Open link**. It is shown as plain text, and a link opens only when you tap it.
+- Texts go through the same encrypted connection as files, up to 64 KB.
+
+**Share debug log**
+- Settings has **Share debug log**: a report you can send when something does not work. It has versions, settings, how transfers ended and the end of the app's log. File names and device names are left out, and addresses are shortened.
+
 **Encrypted and authenticated transfers**
 - Every transfer is now **encrypted**. Nobody else on the Wi-Fi can read or change your files, names or messages.
 - Every device has its own identity. A device can no longer pretend to be one you already know.

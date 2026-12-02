@@ -35,9 +35,41 @@ object ShareRuntime {
     /** Transfer id -> where the finished file was saved, e.g. "Downloads/SHARE64". */
     val receivedLocations: StateFlow<Map<Long, String>> = _locations.asStateFlow()
 
+    private val _notes = MutableStateFlow<List<ReceivedNote>>(emptyList())
+    /** Texts and links received from other devices, newest first, until dismissed. */
+    val notes: StateFlow<List<ReceivedNote>> = _notes.asStateFlow()
+
+    private var noteStore: NoteStore? = null
+
+    /** Loads texts that arrived earlier and keeps new ones on disk until dismissed. Safe to call repeatedly. */
+    @Synchronized
+    fun initNotes(context: android.content.Context) {
+        if (noteStore != null) return
+        val store = NoteStore(java.io.File(context.applicationContext.noBackupFilesDir, "notes"))
+        store.prune(MAX_NOTES)
+        noteStore = store
+        _notes.value = store.load()
+    }
+
+    @Synchronized
+    internal fun addNote(note: ReceivedNote) {
+        val next = (listOf(note) + _notes.value.filter { n -> n.id != note.id })
+        _notes.value = next.take(MAX_NOTES)
+        noteStore?.save(note)
+        next.drop(MAX_NOTES).forEach { noteStore?.delete(it.id) }
+    }
+
+    @Synchronized
+    fun dismissNote(id: Long) {
+        _notes.value = _notes.value.filterNot { it.id == id }
+        noteStore?.delete(id)
+    }
+
     internal fun setNode(node: Share64Node?) { _node.value = node }
 
     fun setUiVisible(visible: Boolean) { _uiVisible.value = visible }
+
+    private const val MAX_NOTES = 20
 
     /** [uri] is null when the file stayed in app storage. */
     internal fun markReceived(transferId: Long, uri: Uri?, location: String) {

@@ -10,10 +10,32 @@ import com.share64.network.Share64Node
 import java.io.File
 import java.util.UUID
 
-data class OutgoingFile(val uri: Uri, val name: String, val size: Long)
+/** [note]: the text, when this "file" is a short text or link made in the app (see [TextNotes]). */
+data class OutgoingFile(val uri: Uri, val name: String, val size: Long, val note: String? = null)
 
 /** Turns picker / share-sheet Uris into transfers. */
 object OutgoingFiles {
+
+    /** A text or link as a tiny file in the app's cache, ready to send. Null if it is empty or over 64 KB. */
+    fun fromText(context: Context, text: String): OutgoingFile? {
+        val clean = text.trim()
+        if (!TextNotes.fits(clean)) return null
+        val dir = File(context.cacheDir, NOTES_DIR).apply { mkdirs() }
+        val name = TextNotes.newName()
+        val file = File(dir, name)
+        val bytes = clean.toByteArray(Charsets.UTF_8)
+        file.writeBytes(bytes)
+        return OutgoingFile(Uri.fromFile(file), name, bytes.size.toLong(), note = clean)
+    }
+
+    /** Removes notes left in the cache by earlier sessions. */
+    fun purgeOldNotes(context: Context, olderThanMs: Long = 24 * 60 * 60 * 1000L) {
+        val dir = File(context.cacheDir, NOTES_DIR)
+        val cutoff = System.currentTimeMillis() - olderThanMs
+        dir.listFiles()?.forEach { if (it.lastModified() < cutoff) it.delete() }
+    }
+
+    private const val NOTES_DIR = "notes"
 
     fun describe(context: Context, uri: Uri): OutgoingFile {
         var name: String? = null

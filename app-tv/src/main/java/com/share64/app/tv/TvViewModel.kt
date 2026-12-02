@@ -12,6 +12,8 @@ import com.share64.app.core.OutgoingFiles
 import com.share64.app.core.ShareRuntime
 import com.share64.app.core.ShareService
 import com.share64.app.core.TransferItem
+import com.share64.app.core.ReceivedNote
+import com.share64.app.core.TextNotes
 import com.share64.app.core.TransferPresenter
 import com.share64.app.core.WebFileInfo
 import com.share64.app.core.WebShareHost
@@ -139,7 +141,15 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
             peers = node.peers,
             incoming = items.filter { !it.isSend },
             outgoing = items.filter { it.isSend },
-            offer = offer?.let { TvOffer(it.id, it.name, it.peerName ?: "another device", Formatting.bytes(it.totalBytes), it.trusted) },
+            offer = offer?.let {
+                TvOffer(
+                    it.id,
+                    if (TextNotes.isNote(it.name)) "a text message" else it.name,
+                    it.peerName ?: "another device",
+                    Formatting.bytes(it.totalBytes),
+                    it.trusted,
+                )
+            },
             qrPayload = qrPayloadFor(node),
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TvUiState(deviceName = identity.displayName))
@@ -308,7 +318,14 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
     init {
         // A device scanned this TV's QR code and proved it: say so.
         viewModelScope.launch { pairingEvents.collect { _messages.send("Paired with ${it.name}") } }
+        // Texts received while the app was closed are still there.
+        viewModelScope.launch(Dispatchers.IO) { ShareRuntime.initNotes(appContext) }
     }
+
+    /** Texts and links received from other devices, newest first, until dismissed. */
+    val notes: StateFlow<List<ReceivedNote>> = ShareRuntime.notes
+
+    fun dismissNote(id: Long) = ShareRuntime.dismissNote(id)
 
     fun setAutoAcceptTrusted(enabled: Boolean) {
         settings.autoAcceptTrusted = enabled

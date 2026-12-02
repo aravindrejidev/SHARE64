@@ -1,5 +1,7 @@
 package com.share64.app.mobile.ui
 
+import android.content.Context
+import android.content.Intent
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,6 +21,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -31,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,6 +44,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import com.share64.app.core.AppInfo
 import com.share64.app.core.BatteryOptimization
 import com.share64.app.core.PortRules
@@ -63,6 +68,7 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onOpenAbout: () -> Uni
     val dynamicSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val context = LocalContext.current
     val appBuild = remember { AppInfo.read(context) }
+    val scope = rememberCoroutineScope()
     val paired by vm.pairedDevices.collectAsStateWithLifecycle()
     var showPaired by remember { mutableStateOf(false) }
 
@@ -289,11 +295,20 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onOpenAbout: () -> Uni
             item { SectionLabel("About") }
             item {
                 SettingRow(
-                    index = 0, count = 1, accent = 2,
+                    index = 0, count = 2, accent = 2,
                     icon = Icons.Default.Info,
                     title = "About SHARE64",
                     subtitle = "Version ${appBuild.versionName} · ${appBuild.abiLabel} · developer and links",
                     onClick = onOpenAbout,
+                )
+            }
+            item {
+                SettingRow(
+                    index = 1, count = 2, accent = 2,
+                    icon = Icons.Default.Share,
+                    title = "Share debug log",
+                    subtitle = "A report to send when something does not work. It has no file names or device names.",
+                    onClick = { scope.launch { shareDebugReport(context, vm.buildDebugReport()) } },
                 )
             }
         }
@@ -345,6 +360,15 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onOpenAbout: () -> Uni
             onDismiss = { editPort = false },
         )
     }
+}
+
+/** Opens the share sheet with the debug report as text (email, a chat app, a note...). */
+private fun shareDebugReport(context: Context, report: String) {
+    val send = Intent(Intent.ACTION_SEND)
+        .setType("text/plain")
+        .putExtra(Intent.EXTRA_SUBJECT, "SHARE64 debug report")
+        .putExtra(Intent.EXTRA_TEXT, report)
+    context.startActivity(Intent.createChooser(send, "Share debug log").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }
 
 /** The devices this one is paired with, each with a Forget button. */

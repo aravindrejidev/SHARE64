@@ -93,6 +93,18 @@ internal class ShareNotifications(private val context: Context) {
         return b.build()
     }
 
+    /** A text or link arrived; tapping opens the app, where it can be copied or opened. */
+    fun note(sender: String, preview: String): Notification =
+        builder(CH_DONE)
+            .setSmallIcon(R.drawable.ic_stat_logo)
+            .setContentTitle("Text from $sender")
+            .setContentText(preview)
+            .setStyle(Notification.BigTextStyle().bigText(preview))
+            .setContentIntent(openApp())
+            .setCategory(Notification.CATEGORY_MESSAGE)
+            .setAutoCancel(true)
+            .build()
+
     fun error(title: String, text: String): Notification =
         builder(CH_DONE)
             .setSmallIcon(R.drawable.ic_stat_logo)

@@ -1,6 +1,7 @@
 package com.share64.app.mobile.ui
 
 import android.content.ActivityNotFoundException
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridScope
@@ -27,15 +29,18 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -45,6 +50,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.share64.app.core.Formatting
 import com.share64.app.core.OutgoingFile
+import com.share64.app.core.TextNotes
 import com.share64.app.core.TransferItem
 import com.share64.app.mobile.MainUiState
 import com.share64.app.mobile.MainViewModel
@@ -71,6 +77,7 @@ fun SendScreen(
 ) {
     val context = LocalContext.current
     val hasFiles = state.pendingFiles.isNotEmpty()
+    var showText by remember { mutableStateOf(false) }
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = 160.dp),
         modifier = Modifier.fillMaxSize(),
@@ -99,6 +106,7 @@ fun SendScreen(
                 onSelect = onSelectFiles,
                 onClear = vm::clearPending,
                 onRemove = vm::removePending,
+                onAddText = { showText = true },
             )
         }
 
@@ -136,6 +144,16 @@ fun SendScreen(
         }
 
         transferItems("Transfers", state.transfers.filter { it.isSend }, vm, context)
+    }
+
+    if (showText) {
+        TextNoteDialog(
+            onAdd = {
+                vm.addNote(it)
+                showText = false
+            },
+            onDismiss = { showText = false },
+        )
     }
 }
 
@@ -216,13 +234,16 @@ internal fun SelectedFilesCard(
     onSelect: () -> Unit,
     onClear: () -> Unit,
     onRemove: (OutgoingFile) -> Unit,
+    onAddText: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
     var expanded by rememberSaveable { mutableStateOf(false) }
     val has = files.isNotEmpty()
+    val texts = files.count { it.note != null }
+    val realFiles = files.size - texts
     LaunchedEffect(has) { if (!has) expanded = false }
-    val known = files.filter { it.size >= 0 }.sumOf { it.size }
+    val known = files.filter { it.note == null && it.size >= 0 }.sumOf { it.size }
     val container by animateColorAsState(
         targetValue = if (has) scheme.primaryContainer else scheme.surfaceContainerHigh,
         animationSpec = tween(300),
@@ -255,14 +276,22 @@ internal fun SelectedFilesCard(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (has) "Selected files" else "Select files to share",
+                        text = when {
+                            !has -> "Select files to share"
+                            realFiles == 0 -> "Selected text"
+                            else -> "Selected files"
+                        },
                         style = MaterialTheme.typography.titleLarge,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = if (has) {
-                            "${files.size} file${if (files.size == 1) "" else "s"}" + if (known > 0) " · ${Formatting.bytes(known)}" else ""
+                            listOfNotNull(
+                                if (realFiles > 0) "$realFiles file${if (realFiles == 1) "" else "s"}" else null,
+                                if (texts > 0) "$texts text${if (texts == 1) "" else "s"}" else null,
+                                if (known > 0) Formatting.bytes(known) else null,
+                            ).joinToString(" · ")
                         } else {
                             "None selected"
                         },
@@ -293,9 +322,11 @@ internal fun SelectedFilesCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (has) {
-                    ExpressiveButton(onClick = onClear, kind = ButtonKind.Text) { Text("Clear files") }
+                    ExpressiveButton(onClick = onClear, kind = ButtonKind.Text) { Text("Clear") }
+                    ExpressiveButton(onClick = onAddText, kind = ButtonKind.Tonal) { Text("Text") }
                     ExpressiveButton(onClick = onSelect, kind = ButtonKind.Tonal) { Text("Add more") }
                 } else {
+                    ExpressiveButton(onClick = onAddText, kind = ButtonKind.Tonal) { Text("Text") }
                     ExpressiveButton(onClick = onSelect) { Text("Select") }
                 }
             }
@@ -314,7 +345,12 @@ private fun SelectedFileRow(file: OutgoingFile, index: Int, count: Int, onRemove
     ) {
         Row(modifier = Modifier.padding(start = 16.dp, top = 4.dp, bottom = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f).padding(vertical = 6.dp)) {
-                Text(file.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = file.note?.let { "Text \u00B7 " + TextNotes.preview(it, 40) } ?: file.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 if (file.size >= 0) {
                     Text(
                         Formatting.bytes(file.size),
@@ -328,6 +364,41 @@ private fun SelectedFileRow(file: OutgoingFile, index: Int, count: Int, onRemove
             }
         }
     }
+}
+
+/** Typing or pasting a text or link; it joins the selection and is sent like a file. */
+@Composable
+internal fun TextNoteDialog(onAdd: (String) -> Unit, onDismiss: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    var text by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(40.dp),
+        containerColor = scheme.surfaceContainerHigh,
+        title = { Text("Send text or a link", style = MaterialTheme.typography.headlineSmall) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { if (it.length <= 20_000) text = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 3,
+                    maxLines = 8,
+                    placeholder = { Text("Type or paste here") },
+                )
+                ExpressiveButton(onClick = { pasteText(context)?.let { text = it } }, kind = ButtonKind.Text) { Text("Paste") }
+            }
+        },
+        confirmButton = { ExpressiveButton(onClick = { onAdd(text) }, enabled = text.isNotBlank()) { Text("Add") } },
+        dismissButton = { ExpressiveButton(onClick = onDismiss, kind = ButtonKind.Tonal) { Text("Cancel") } },
+    )
+}
+
+/** The text on the clipboard, read only when the person taps Paste. */
+private fun pasteText(context: Context): String? {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+    return clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
 }
 
 /** A titled run of transfer cards, spanning the full width of the grid. Nothing is added for an empty list. */

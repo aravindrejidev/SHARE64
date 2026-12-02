@@ -75,7 +75,12 @@ class MainActivity : ComponentActivity() {
     /** Files shared into SHARE64 from another app's share sheet. */
     private fun handleShareIntent(intent: Intent?) {
         when (intent?.action) {
-            Intent.ACTION_SEND -> streamExtra(intent)?.let { vm.onSharedUris(listOf(it)) }
+            Intent.ACTION_SEND -> {
+                val stream = streamExtra(intent)
+                if (stream != null) vm.onSharedUris(listOf(stream))
+                // a link or text from a browser or notes app has no file, only the text itself
+                else intent.getStringExtra(Intent.EXTRA_TEXT)?.let { vm.onSharedText(it) }
+            }
             Intent.ACTION_SEND_MULTIPLE -> {
                 val uris = streamListExtra(intent)
                 if (uris.isNotEmpty()) vm.onSharedUris(uris)

@@ -121,6 +121,8 @@ No accounts. No ads. No analytics. Your files never leave your network. The inte
 #### Transfers
 - **Automatic resume** — if Wi-Fi drops, SHARE64 reconnects and continues at the first unverified chunk. Sending the same file to the same device again also picks up where it stopped.
 - **Encrypted and authenticated** — every connection starts with a key exchange in which both devices prove who they are; files, names and everything else travel encrypted. Nobody on the Wi-Fi can read or change a transfer.
+- **Text and links** — type, paste or share a message or link from your browser; the other device shows it with *Copy* and *Open link*. Up to 64 KB, encrypted like any file.
+- **Debug log** — Settings, *Share debug log*: a report you can send when something does not work, without file names or device names.
 - **Pair by QR code** — scan another device's code once and the two remember each other; files from paired devices can arrive without asking (a setting, off by default), and everything else is labelled *Not paired*.
 - **Verified chunks** — every chunk carries its own SHA-256, and a root hash confirms the whole file at the end.
 - **Large files** — sizes are 64-bit end to end, files are streamed in chunks and never loaded into memory.

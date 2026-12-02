@@ -935,6 +935,19 @@ static void test_engine_pairing_and_trust() {
   CHECK(rs.wait(EventKind::Completed, 10000, &rc2), "trusted sender should not need approval");
   CHECK(rs.count(EventKind::IncomingOffer) == 0, "no approval prompt for a trusted device");
   CHECK(files_equal(src, rc2.name), "content");
+  {
+    // even without a prompt, the receiver's Started event says who is sending and whether they are trusted
+    std::lock_guard<std::mutex> g(rs.m);
+    bool found = false;
+    for (const auto& e : rs.ev) {
+      if (e.kind == EventKind::Started && e.dir == Direction::Receive) {
+        found = true;
+        CHECK(e.message == "sender" && e.peer_id == tx.device_id() && e.trusted, "Started names the sender: '%s' %s trusted=%d",
+              e.message.c_str(), e.peer_id.c_str(), e.trusted);
+      }
+    }
+    CHECK(found, "receiver must emit a Started event");
+  }
 
   // an untrusted sender still gets the prompt, flagged untrusted
   Sink rs2, ss2;

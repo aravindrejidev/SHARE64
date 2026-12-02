@@ -62,6 +62,7 @@ class ShareService : Service() {
         running = true
         notifier = ShareNotifications(this).also { it.ensureChannels() }
         settings = AppSettings(this)
+        ShareRuntime.initNotes(applicationContext)
         locks = TransferLocks(this)
         scope.launch { ShareRuntime.uiVisible.collect { onUiVisibilityChanged(it) } }
     }
@@ -253,7 +254,8 @@ class ShareService : Service() {
             if (s.direction == Direction.RECEIVE && s.state == TransferState.COMPLETED &&
                 s.savedPath != null && exported.add(s.id)
             ) {
-                exportReceived(s)
+                // A short text or link is shown in the app; everything else is saved as a file.
+                if (TextNotes.isNote(s.name) && s.totalBytes in 1..TextNotes.MAX_BYTES.toLong()) consumeNote(s) else exportReceived(s)
             }
         }
         updateLocks()
@@ -265,6 +267,18 @@ class ShareService : Service() {
             ShareNotifications.offerId(s.id),
             notifier.offer(s.id, s.name, s.peerName ?: "another device", Formatting.bytes(s.totalBytes)),
         )
+    }
+
+    private fun consumeNote(s: TransferSnapshot) {
+        scope.launch(Dispatchers.IO) {
+            val file = File(s.savedPath ?: return@launch)
+            val text = runCatching { TextNotes.decode(file.readBytes()) }.getOrNull()
+            runCatching { file.delete() }
+            if (text.isNullOrBlank()) return@launch
+            val sender = s.peerName ?: "another device"
+            ShareRuntime.addNote(ReceivedNote(s.id, sender, text, System.currentTimeMillis()))
+            notifier.notify(ShareNotifications.doneId(s.id), notifier.note(sender, TextNotes.preview(text, 200)))
+        }
     }
 
     private fun exportReceived(s: TransferSnapshot) {

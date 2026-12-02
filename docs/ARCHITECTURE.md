@@ -12,6 +12,8 @@ along. It is written for people who want to read, build or extend the code.
 - [Network awareness](#network-awareness)
 - [Share with anyone (web mode)](#share-with-anyone-web-mode)
 - [The TV file picker](#the-tv-file-picker)
+- [Text and links](#text-and-links)
+- [Debug report](#debug-report)
 - [Updates and release notes](#updates-and-release-notes)
 - [Tests and CI](#tests-and-ci)
 - [Security notes](#security-notes)
@@ -340,6 +342,27 @@ Permissions by Android version:
 When access cannot be granted, the TV offers the system picker if the TV has one. The picker only ever
 reads the files that were ticked; they are sent through the same engine (or web share) as files from the
 phone, using `file://` URIs that stay inside the app.
+
+## Text and links
+
+A short text or link travels as a tiny file with a reserved name, `SHARE64-text-<8 hex>.s64txt`, so it uses
+the same encrypted, verified path as any file and needs no protocol change. `TextNotes` makes and recognises
+the names and decodes the bytes as strict UTF-8 (at most 64 KB). When a completed receive matches, the service
+reads the text, **deletes the file** and publishes a `ReceivedNote` in `ShareRuntime.notes` instead of saving it
+to Downloads; the Receive screen shows it as plain text with Copy and Open link. Notes are also kept on disk
+(`NoteStore`, one small file each in the app's private storage) until dismissed, so a text is not lost if the system
+stops the app, and at most 20 are kept. Only `http` and `https` links
+are offered, and nothing is ever opened without a tap. A file with a note name but a size over the limit is
+treated as an ordinary file. On the sending side the text is written to a file in the app's cache (`OutgoingFiles.fromText`)
+and joins the selection like any file.
+
+## Debug report
+
+`DebugReport` builds the text behind Settings, *Share debug log*: versions, settings, what the app sees on the
+network, how each transfer ended (state, error code, attempts, bytes) and the last 400 lines of the app's own
+log. It leaves out file names, device names and keys, shortens IPv4 addresses to their network part
+(`192.168.x.x`), and hides MAC addresses, full device ids and file paths in the log. It is shared through the
+system share sheet as plain text.
 
 ## Updates and release notes
 

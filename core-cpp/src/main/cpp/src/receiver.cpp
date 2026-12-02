@@ -585,6 +585,9 @@ Err Receiver::serve(Session& s, ServeState& st) {
   {
     Event ev = make_event(EventKind::Started, off.id, Direction::Receive, name, off.size);
     ev.done = ev.verified = base_bytes;
+    ev.message = peer.device;  // who is sending, even when the transfer was accepted automatically
+    ev.peer_id = peer.id_hex;
+    ev.trusted = trusted;
     emit(ev);
   }
 
