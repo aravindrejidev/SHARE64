@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -61,51 +63,29 @@ fun TvWebShareDialog(
         runCatching { if (firstPending != null) allowFocus.requestFocus() else closeFocus.requestFocus() }
     }
 
-    TvDialog(onDismiss = onDismiss) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-            CookieBadge(size = 68.dp, color = scheme.primary, lobes = 9, amplitude = 0.09f, spin = true) {
-                Icon(TvIcons.Link, contentDescription = null, tint = scheme.onPrimary, modifier = Modifier.size(32.dp))
-            }
-            Column {
-                Text("Share with anyone", style = MaterialTheme.typography.headlineMedium)
-                Text(
-                    "No app needed on the other side",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = scheme.onSurfaceVariant,
-                )
-            }
-        }
-
-        if (url == null) {
-            Text(
-                "No Wi-Fi or Ethernet. The code appears again as soon as this TV is on a network.",
-                style = MaterialTheme.typography.titleMedium,
-                color = scheme.error,
-            )
-        } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(28.dp), verticalAlignment = Alignment.CenterVertically) {
-                Surface(shape = RoundedCornerShape(32.dp), color = Color.White, modifier = Modifier.size(260.dp)) {
-                    TvQrCodeView(text = url, modifier = Modifier.fillMaxSize().padding(10.dp))
-                }
-                Column(modifier = Modifier.width(340.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Scan with any phone camera", style = MaterialTheme.typography.titleLarge)
+    // Two columns: the QR code and address stay put on the left, so they are always fully visible; everything
+    // else scrolls on the right. The QR size follows the screen height, so it fits on a short TV too.
+    val qr = tvQrSize(reserved = 120.dp)
+    TvDialog(onDismiss = onDismiss, width = 900.dp, scrollable = false) {
+        Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+            Column(modifier = Modifier.width(qr), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (url == null) {
                     Text(
-                        "Or type this address into a browser on the same network:",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = scheme.onSurfaceVariant,
+                        "No Wi-Fi or Ethernet. The code appears again as soon as this TV is on a network.",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = scheme.error,
                     )
+                } else {
+                    Surface(shape = RoundedCornerShape(32.dp), color = Color.White, modifier = Modifier.size(qr)) {
+                        TvQrCodeView(text = url, modifier = Modifier.fillMaxSize().padding(10.dp))
+                    }
                     Surface(shape = RoundedCornerShape(16.dp), color = scheme.surfaceContainer) {
                         Text(
                             url.removePrefix("http://"),
-                            style = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         )
                     }
-                    Text(
-                        "Phones with SHARE64 get the files inside the app.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = scheme.onSurfaceVariant,
-                    )
                     if (web.urls.size > 1) {
                         TvButton(
                             "Network ${selected.coerceIn(0, web.urls.size - 1) + 1} of ${web.urls.size}",
@@ -114,67 +94,92 @@ fun TvWebShareDialog(
                     }
                 }
             }
-        }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            TvButton("Close", onClick = onDismiss, primary = true, modifier = Modifier.focusRequester(closeFocus))
-            TvButton("Stop sharing", onClick = onStop)
-        }
-
-        TvToggleRow(
-            title = "Let new devices in automatically",
-            subtitle = "Convenient at home. Anyone on this network with the link can download.",
-            checked = web.autoAllow,
-            onChange = onAutoAllow,
-        )
-
-        SectionTitle("Devices", count = web.clients.size)
-        if (web.clients.isEmpty()) {
-            Text(
-                "Nobody yet. When someone opens the link, Allow and Decline appear here.",
-                style = MaterialTheme.typography.bodyLarge,
-                color = scheme.onSurfaceVariant,
-            )
-        }
-        web.clients.forEachIndexed { index, c ->
-            WebClientCard(
-                c = c,
-                index = index,
-                allowFocus = if (c.id == firstPending?.id) allowFocus else null,
-                onApprove = onApprove,
-                onDeny = onDeny,
-                onRemove = onRemove,
-            )
-        }
-
-        SectionTitle("Files", count = web.files.size)
-        val shown = web.files.take(MAX_FILES_SHOWN)
-        for (f in shown) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Text(
-                    f.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (f.size >= 0) {
-                    Text(Formatting.bytes(f.size), style = MaterialTheme.typography.bodyLarge, color = scheme.onSurfaceVariant)
+            Column(
+                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    CookieBadge(size = 56.dp, color = scheme.primary, lobes = 9, amplitude = 0.09f, spin = true) {
+                        Icon(TvIcons.Link, contentDescription = null, tint = scheme.onPrimary, modifier = Modifier.size(28.dp))
+                    }
+                    Column {
+                        Text("Share with anyone", style = MaterialTheme.typography.headlineMedium)
+                        Text(
+                            "No app needed on the other side",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
                 }
+                Text(
+                    "Scan the code with any phone camera, or type the address into a browser on the same network. " +
+                        "Phones with SHARE64 get the files inside the app.",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = scheme.onSurfaceVariant,
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    TvButton("Close", onClick = onDismiss, primary = true, modifier = Modifier.focusRequester(closeFocus))
+                    TvButton("Stop sharing", onClick = onStop)
+                }
+
+                TvToggleRow(
+                    title = "Let new devices in automatically",
+                    subtitle = "Convenient at home. Anyone on this network with the link can download.",
+                    checked = web.autoAllow,
+                    onChange = onAutoAllow,
+                )
+
+                SectionTitle("Devices", count = web.clients.size)
+                if (web.clients.isEmpty()) {
+                    Text(
+                        "Nobody yet. When someone opens the link, Allow and Decline appear here.",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+                web.clients.forEachIndexed { index, c ->
+                    WebClientCard(
+                        c = c,
+                        index = index,
+                        allowFocus = if (c.id == firstPending?.id) allowFocus else null,
+                        onApprove = onApprove,
+                        onDeny = onDeny,
+                        onRemove = onRemove,
+                    )
+                }
+
+                SectionTitle("Files", count = web.files.size)
+                val shown = web.files.take(MAX_FILES_SHOWN)
+                for (f in shown) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Text(
+                            f.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (f.size >= 0) {
+                            Text(Formatting.bytes(f.size), style = MaterialTheme.typography.bodyLarge, color = scheme.onSurfaceVariant)
+                        }
+                    }
+                }
+                if (web.files.size > shown.size) {
+                    Text(
+                        "and ${web.files.size - shown.size} more",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    "The share stops by itself after 30 minutes without activity. The page is not encrypted, so only allow people you know.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = scheme.onSurfaceVariant,
+                )
             }
         }
-        if (web.files.size > shown.size) {
-            Text(
-                "and ${web.files.size - shown.size} more",
-                style = MaterialTheme.typography.bodyLarge,
-                color = scheme.onSurfaceVariant,
-            )
-        }
-        Text(
-            "The share stops by itself after 30 minutes without activity. The page is not encrypted, so only allow people you know.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = scheme.onSurfaceVariant,
-        )
     }
 }
 

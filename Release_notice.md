@@ -37,6 +37,8 @@
 - Update SHARE64 on **all** your devices: older versions cannot talk to this one, and the app tells you when a device needs the update.
 
 **Also**
+- TV pop-up cards now always fit the screen. The "Share with anyone" card keeps its QR code fully visible on any TV, with the rest scrolling beside it.
+- The in-app QR scanner has a normal square frame in the middle, with the camera picture dimmed around it.
 - Release notes now come from `Release_notice.md` (the old misspelt name still works).
 - New `docs/ARCHITECTURE.md` explains the modules, discovery and the wire protocol.
 

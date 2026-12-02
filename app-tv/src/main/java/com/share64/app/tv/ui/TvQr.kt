@@ -130,13 +130,14 @@ fun TvQrDialog(
     val closeFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { closeFocus.requestFocus() } }
 
+    val qr = tvQrSize(reserved = 190.dp)
     TvDialog(onDismiss = onDismiss) {
         Text("Connect with QR", style = MaterialTheme.typography.headlineMedium)
         Row(horizontalArrangement = Arrangement.spacedBy(32.dp), verticalAlignment = Alignment.CenterVertically) {
             Surface(
                 shape = RoundedCornerShape(36.dp),
                 color = Color.White,
-                modifier = Modifier.size(280.dp),
+                modifier = Modifier.size(qr),
             ) {
                 if (payload != null) {
                     TvQrCodeView(text = payload, modifier = Modifier.fillMaxSize().padding(10.dp))
@@ -161,7 +162,7 @@ fun TvQrDialog(
                         )
                     }
                     Text(
-                        "On your phone open SHARE64, tap Connect, choose Scan code and point the camera at this screen.",
+                        "On your phone open SHARE64, go to Receive, tap Scan QR code and point the camera at this screen.",
                         style = MaterialTheme.typography.bodyLarge,
                         color = scheme.onSurfaceVariant,
                     )

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -43,6 +44,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -428,20 +430,48 @@ fun TvToggleRow(title: String, subtitle: String, checked: Boolean, onChange: (Bo
     }
 }
 
+/** Space left around a dialog so it never touches the edges of the screen (TV overscan is real). */
+private const val DIALOG_MARGIN_DP = 40
+
+/**
+ * A pop-up card that always fits the screen: it is never taller or wider than the screen minus a margin,
+ * whatever the TV's resolution. Content taller than that scrolls (with the remote, focus brings buttons into
+ * view). With [scrollable] false the content is laid out as is and handles its own scrolling, so a part of it
+ * (a QR code, say) can stay fixed while the rest scrolls.
+ */
 @Composable
-fun TvDialog(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+fun TvDialog(
+    onDismiss: () -> Unit,
+    width: Dp = 720.dp,
+    scrollable: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val config = LocalConfiguration.current
+    val maxHeight = (config.screenHeightDp - DIALOG_MARGIN_DP).coerceAtLeast(200).dp
+    val fittedWidth = minOf(width.value, (config.screenWidthDp - DIALOG_MARGIN_DP).toFloat()).dp
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             shape = RoundedCornerShape(44.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             tonalElevation = 6.dp,
-            modifier = Modifier.width(720.dp),
+            modifier = Modifier.width(fittedWidth).heightIn(max = maxHeight),
         ) {
+            val padded = Modifier.padding(if (maxHeight < 400.dp) 24.dp else 36.dp)
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()).padding(36.dp),
+                modifier = if (scrollable) Modifier.verticalScroll(rememberScrollState()).then(padded) else padded,
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 content = content,
             )
         }
     }
+}
+
+/**
+ * A QR code size that fits the screen: as large as 280 dp, smaller on short screens so the code is never
+ * cut off. [reserved] is the height the rest of the dialog needs around the code.
+ */
+@Composable
+fun tvQrSize(reserved: Dp = 210.dp): Dp {
+    val usable = LocalConfiguration.current.screenHeightDp - DIALOG_MARGIN_DP - reserved.value
+    return usable.coerceIn(140f, 280f).dp
 }

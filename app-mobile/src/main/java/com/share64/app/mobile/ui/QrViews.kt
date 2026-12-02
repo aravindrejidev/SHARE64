@@ -22,12 +22,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -110,8 +113,9 @@ fun QrCodeView(text: String, modifier: Modifier = Modifier, dark: Color = Color(
 }
 
 /**
- * The viewfinder drawn over the camera picture: four corner brackets that breathe, a light line that
- * sweeps up and down, and on [locked] the brackets spring inward and the line goes away.
+ * The viewfinder drawn over the camera picture: a centred square with four corner brackets that breathe,
+ * a light line that sweeps up and down inside it and a dimmed surround; on [locked] the square shrinks and
+ * the line goes away.
  */
 @Composable
 fun ScanFrameOverlay(color: Color, locked: Boolean, modifier: Modifier = Modifier) {
@@ -134,14 +138,21 @@ fun ScanFrameOverlay(color: Color, locked: Boolean, modifier: Modifier = Modifie
         label = "lock",
     )
     Canvas(modifier = modifier) {
-        val minSide = size.minDimension
-        val inset = minSide * (0.09f + 0.015f * breath * (1f - lock) + 0.13f * lock)
-        val arm = minSide * 0.17f
+        // A square frame, centred, like every QR scanner: about 70% of the narrower side, a little smaller
+        // when locked. The camera picture around it is dimmed so the eye goes to the square.
+        val side = size.minDimension * (0.70f + 0.015f * breath * (1f - lock) - 0.10f * lock)
+        val left = (size.width - side) / 2f
+        val top = (size.height - side) / 2f
+        val right = left + side
+        val bottom = top + side
+        val arm = side * 0.2f
         val stroke = 5.dp.toPx()
-        val left = inset
-        val top = inset
-        val right = size.width - inset
-        val bottom = size.height - inset
+        val dimmed = Path().apply {
+            fillType = PathFillType.EvenOdd
+            addRect(Rect(0f, 0f, size.width, size.height))
+            addRoundRect(RoundRect(Rect(left, top, right, bottom), CornerRadius(26.dp.toPx())))
+        }
+        drawPath(dimmed, Color.Black.copy(alpha = 0.42f))
         fun bracket(x: Float, y: Float, dx: Float, dy: Float) {
             drawLine(color, Offset(x, y), Offset(x + dx * arm, y), strokeWidth = stroke, cap = StrokeCap.Round)
             drawLine(color, Offset(x, y), Offset(x, y + dy * arm), strokeWidth = stroke, cap = StrokeCap.Round)
@@ -151,7 +162,7 @@ fun ScanFrameOverlay(color: Color, locked: Boolean, modifier: Modifier = Modifie
         bracket(left, bottom, 1f, -1f)
         bracket(right, bottom, -1f, -1f)
         if (lock < 0.5f) {
-            val y = top + (bottom - top) * sweep
+            val y = top + (bottom - top) * sweep   // the line stays inside the square
             val glow = 70f
             drawRect(
                 brush = Brush.verticalGradient(
