@@ -48,5 +48,7 @@ else()
   s64_common_options(share64_core)
   target_link_libraries(share64_core PUBLIC Threads::Threads)
   add_executable(share64_host_test ../../hosttest/host_test.cpp)
+  # The tests include engine internals (conn.h, secure.h) which in turn include Monocypher's header.
+  target_include_directories(share64_host_test PRIVATE src third_party/monocypher)
   target_link_libraries(share64_host_test PRIVATE share64_core)
 endif()

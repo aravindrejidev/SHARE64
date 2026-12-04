@@ -809,7 +809,7 @@ static void test_handshake_and_channel() {
       // re-handshake is unnecessary: decrypt with the same dch2 by writing to a pipe of our own
       int pf[2];
       if (::pipe(pf) != 0) { ++undetected; continue; }
-      ::write(pf[1], rec, static_cast<size_t>(m));
+      if (::write(pf[1], rec, static_cast<size_t>(m)) < 0) { ++undetected; ::close(pf[0]); ::close(pf[1]); continue; }
       ::close(pf[1]);
       uint8_t out[40];
       const Err re = dch2->recv(pf[0], out, sizeof out, never);
