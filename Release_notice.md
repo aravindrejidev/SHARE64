@@ -5,7 +5,7 @@
   Supported: # headings, - bullets, 1. numbered lists, **bold**, *italic*, `code`, [links](url), > quotes.
 -->
 
-# SHARE64 1.2.0
+# SHARE64 1.1.5
 
 ## What's new
 
