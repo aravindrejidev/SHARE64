@@ -303,6 +303,20 @@ JNIEXPORT void JNICALL Java_com_share64_core_TransferEngine_nativeSetTrusted(JNI
   h->engine->set_trusted(list);
 }
 
+JNIEXPORT void JNICALL Java_com_share64_core_TransferEngine_nativeSetBlocked(JNIEnv* env, jobject, jlong handle,
+                                                                             jobjectArray ids) {
+  Handle* h = H(handle);
+  if (!h) return;
+  std::vector<std::string> list;
+  const jsize n = ids ? env->GetArrayLength(ids) : 0;
+  for (jsize i = 0; i < n; ++i) {
+    jstring s = static_cast<jstring>(env->GetObjectArrayElement(ids, i));
+    list.push_back(to_utf8(env, s));
+    env->DeleteLocalRef(s);
+  }
+  h->engine->set_blocked(list);
+}
+
 JNIEXPORT void JNICALL Java_com_share64_core_TransferEngine_nativeSetPairingSecret(JNIEnv* env, jobject,
                                                                                    jlong handle, jbyteArray secret) {
   if (Handle* h = H(handle)) h->engine->set_pairing_secret(to_bytes(env, secret));

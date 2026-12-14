@@ -108,6 +108,14 @@ class TransferEngine(
     }
 
     /**
+     * The ids (see [deviceId]) of the devices the person blocked. Replaces the whole set. A blocked device
+     * is refused before any offer is shown, even when files are accepted automatically.
+     */
+    fun setBlocked(ids: Collection<String>) {
+        ifOpen(Unit) { nativeSetBlocked(handle, ids.toTypedArray()) }
+    }
+
+    /**
      * The pairing code on display: a random 16..64 byte secret that is also in the QR code. A device that scans
      * the code proves it knows the secret and becomes trusted. Pass null to stop accepting pairings.
      */
@@ -156,7 +164,12 @@ class TransferEngine(
 
     // The UI can race a shutting-down service: once the engine is closed these are harmless no-ops.
     fun accept(transferId: Long) { ifOpen(Unit) { nativeRespond(handle, transferId, true) } }
-    fun decline(transferId: Long) { ifOpen(Unit) { nativeRespond(handle, transferId, false) } }
+    fun decline(transferId: Long) {
+        ifOpen(Unit) { nativeRespond(handle, transferId, false) }
+        // A declined offer is over and the engine reports nothing more about it: drop the card ourselves.
+        // (If the sender comes back with the same file, a new offer event puts it back.)
+        _transfers.update { m -> if (m[transferId]?.state == TransferState.OFFERED) m - transferId else m }
+    }
     fun cancel(transferId: Long) { ifOpen(Unit) { nativeCancel(handle, transferId) } }
 
     /**
@@ -282,6 +295,7 @@ class TransferEngine(
     ): Long
     private external fun nativeDeviceId(handle: Long): String?
     private external fun nativeSetTrusted(handle: Long, ids: Array<String>)
+    private external fun nativeSetBlocked(handle: Long, ids: Array<String>)
     private external fun nativeSetPairingSecret(handle: Long, secret: ByteArray?)
     private external fun nativeDestroy(handle: Long)
     private external fun nativeStartReceiver(handle: Long, dir: String, port: Int): Int

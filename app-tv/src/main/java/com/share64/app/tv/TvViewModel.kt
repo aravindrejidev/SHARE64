@@ -6,19 +6,24 @@ import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.share64.app.core.AppSettings
+import com.share64.app.core.DebugReports
+import com.share64.app.core.FileExporter
 import com.share64.app.core.Formatting
 import com.share64.app.core.OutgoingFile
 import com.share64.app.core.OutgoingFiles
 import com.share64.app.core.ShareRuntime
 import com.share64.app.core.ShareService
+import com.share64.app.core.SpaceCheck
 import com.share64.app.core.TransferItem
 import com.share64.app.core.ReceivedNote
 import com.share64.app.core.TextNotes
 import com.share64.app.core.TransferPresenter
 import com.share64.app.core.WebFileInfo
 import com.share64.app.core.WebShareHost
+import com.share64.app.core.WebShareOptions
 import com.share64.core.TransferSnapshot
 import com.share64.core.TransferState
+import com.share64.network.BlockedDevices
 import com.share64.network.ConnectInfo
 import com.share64.network.DeviceIdentity
 import com.share64.network.DiscoveryStatus
@@ -36,6 +41,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
@@ -43,10 +49,21 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /** [trusted]: the sender is one of our paired devices. */
-data class TvOffer(val id: Long, val fileName: String, val sender: String, val size: String, val trusted: Boolean = false)
+data class TvOffer(
+    val id: Long,
+    val fileName: String,
+    val sender: String,
+    val size: String,
+    val trusted: Boolean = false,
+    /** The size in bytes, to check it against the free space while the offer is on screen. */
+    val sizeBytes: Long = 0L,
+    /** The id of the sender's identity key, for "Block this device"; null when unknown. */
+    val senderId: String? = null,
+)
 
 data class TvUiState(
     val ready: Boolean = false,
@@ -71,6 +88,14 @@ data class TvWebShareUi(
     val totalBytes: Long,
     val clients: List<WebClient>,
     val autoAllow: Boolean,
+    /** The PIN people must type, or null when the session has none. */
+    val pin: String? = null,
+    /** When the time limit ends the session (epoch ms); 0 = no limit. */
+    val expiresAtMs: Long = 0L,
+    /** Files that may be downloaded in total; 0 = no limit. */
+    val downloadLimit: Int = 0,
+    /** Files downloaded completely so far. */
+    val downloads: Int = 0,
 )
 
 data class TvSettings(
@@ -79,6 +104,10 @@ data class TvSettings(
     val autoAccept: Boolean,
     val autoAcceptTrusted: Boolean,
     val autoUpdateCheck: Boolean,
+    val sortByType: Boolean = false,
+    val webRequirePin: Boolean = false,
+    val webTimeLimitMinutes: Int = 0,
+    val webDownloadLimit: Int = 0,
 )
 
 private data class NodeSnapshot(
@@ -97,6 +126,12 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
     private val settings = AppSettings(app)
     private val identity = DeviceIdentity(app)
     private val paired = PairedDevices.get(app)
+    private val blocked = BlockedDevices.get(app)
+
+    /** How many devices are blocked (Settings can unblock them all). */
+    val blockedCount: StateFlow<Int> = blocked.devices
+        .map { it.size }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), blocked.devices.value.size)
 
     /** How many devices this TV is paired with. */
     val pairedCount: StateFlow<Int> = paired.devices
@@ -148,11 +183,23 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
                     it.peerName ?: "another device",
                     Formatting.bytes(it.totalBytes),
                     it.trusted,
+                    it.totalBytes,
+                    it.peerId,
                 )
             },
             qrPayload = qrPayloadFor(node),
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TvUiState(deviceName = identity.displayName))
+
+    /** The waiting offer, if it will not fit in the free space (re-checked every couple of seconds). */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val spaceShortage: StateFlow<SpaceCheck.Shortage?> = state
+        .map { s -> s.offer?.let { SpaceCheck.Offer(it.id, it.sizeBytes) } }
+        .distinctUntilChanged()
+        .flatMapLatest { offer ->
+            if (offer == null) flowOf(null) else SpaceCheck.watch(appContext, listOf(offer)).map { it[offer.id] }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     private fun qrPayloadFor(node: NodeSnapshot): String? {
         if (!node.ready || node.port <= 0 || node.addresses.isEmpty()) return null
@@ -219,8 +266,11 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
         if (s == null) {
             flowOf(null)
         } else {
-            combine(s.server.clients, s.server.autoAllow, addressesFlow) { clients, auto, addresses ->
-                TvWebShareUi(addresses.map { s.server.url(it) }, s.sender, s.files, s.totalBytes, clients, auto)
+            combine(s.server.clients, s.server.autoAllow, addressesFlow, s.server.downloads) { clients, auto, addresses, downloads ->
+                TvWebShareUi(
+                    addresses.map { s.server.url(it) }, s.sender, s.files, s.totalBytes, clients, auto,
+                    pin = s.pin, expiresAtMs = s.expiresAtMs, downloadLimit = s.downloadLimit, downloads = downloads,
+                )
             }
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
@@ -242,7 +292,7 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
                 _messages.send("SHARE64 is still starting \u2014 try again in a moment")
                 false
             }
-            WebShareHost.start(appContext, files, identity.displayName, settings.webAutoAllow) == null -> {
+            WebShareHost.start(appContext, files, identity.displayName, settings.webAutoAllow, WebShareOptions.from(settings)) == null -> {
                 _messages.send("Couldn't start web sharing")
                 false
             }
@@ -266,6 +316,17 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
 
     fun accept(id: Long) { ShareRuntime.node.value?.accept(id) }
     fun decline(id: Long) { ShareRuntime.node.value?.decline(id) }
+
+    /** Declines this offer and never shows an offer from the same device again. */
+    fun blockSender(offer: TvOffer) {
+        val device = ShareRuntime.node.value?.blockSenderOf(offer.id)
+        postMessage(if (device != null) "Blocked ${device.name}" else "Declined")
+    }
+
+    fun unblockAll() {
+        for (d in blocked.devices.value) blocked.remove(d.id)
+        postMessage("Unblocked all devices")
+    }
     fun cancel(id: Long) { ShareRuntime.node.value?.cancel(id) }
     fun dismiss(id: Long) { ShareRuntime.node.value?.dismiss(id) }
 
@@ -312,6 +373,56 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
         ShareService.restart(appContext)
     }
 
+    fun setSortByType(enabled: Boolean) {
+        settings.sortByType = enabled
+        _settings.value = readSettings()
+    }
+
+    fun setWebRequirePin(enabled: Boolean) {
+        settings.webRequirePin = enabled
+        _settings.value = readSettings()
+    }
+
+    fun setWebTimeLimit(minutes: Int) {
+        settings.webTimeLimitMinutes = minutes
+        _settings.value = readSettings()
+    }
+
+    fun setWebDownloadLimit(count: Int) {
+        settings.webDownloadLimit = count
+        _settings.value = readSettings()
+    }
+
+    // ---------------------------------------------------------------- debug log
+
+    private val _debugLog = MutableStateFlow<String?>(null)
+
+    /** The debug report while its dialog is open (the TV has no share sheet, so it is read on screen or saved). */
+    val debugLog: StateFlow<String?> = _debugLog.asStateFlow()
+
+    fun openDebugLog() {
+        viewModelScope.launch {
+            _debugLog.value = withContext(Dispatchers.IO) { DebugReports.build(appContext) }
+        }
+    }
+
+    fun closeDebugLog() { _debugLog.value = null }
+
+    /** Saves the report as a text file next to the received files, so it can be sent to a phone with SHARE64. */
+    fun saveDebugLog() {
+        val text = _debugLog.value ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val saved = try {
+                val tmp = File(appContext.cacheDir, "share64-debug-log.txt")
+                tmp.writeText(text)
+                FileExporter.export(appContext, tmp, "share64-debug-log.txt", settings.downloadTreeUri)
+            } catch (_: Exception) {
+                null
+            }
+            _messages.send(if (saved != null) "Saved the log to ${saved.location}" else "Couldn't save the log")
+        }
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     private val pairingEvents: Flow<PairedDevice> = ShareRuntime.node.flatMapLatest { it?.newlyPaired ?: emptyFlow() }
 
@@ -347,5 +458,6 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
     private fun readSettings() =
         TvSettings(
             identity.displayName, settings.receiveInBackground, settings.autoAccept, settings.autoAcceptTrusted, settings.autoUpdateCheck,
+            settings.sortByType, settings.webRequirePin, settings.webTimeLimitMinutes, settings.webDownloadLimit,
         )
 }

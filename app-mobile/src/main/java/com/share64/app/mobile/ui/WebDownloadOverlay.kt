@@ -42,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -87,6 +88,33 @@ fun WebDownloadOverlay(vm: MainViewModel) {
                         is WebDownloadUi.Downloading -> DownloadingView(s, onCancel = vm::closeWeb)
                         is WebDownloadUi.Done -> DoneView(s, onClose = vm::closeWeb)
                         is WebDownloadUi.Failed -> FailedView(s.title, s.detail, onRetry = vm::retryWeb, onClose = vm::closeWeb)
+                        is WebDownloadUi.NeedsPin -> {
+                            Centered {
+                                Text(
+                                    if (s.wrong) "Wrong PIN" else "This share has a PIN",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = if (s.wrong) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    "Type the PIN shown on the sender's screen.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                )
+                                ExpressiveButton(onClick = vm::closeWeb, kind = ButtonKind.Text) { Text("Cancel") }
+                            }
+                            TextInputDialog(
+                                title = "Enter the PIN",
+                                label = "PIN",
+                                initial = "",
+                                keyboardType = KeyboardType.Number,
+                                maxLength = 8,
+                                confirmLabel = "Continue",
+                                validate = { if (it.isBlank()) "Type the PIN" else null },
+                                onConfirm = vm::submitWebPin,
+                                onDismiss = vm::closeWeb,
+                            )
+                        }
                         WebDownloadUi.Idle -> Unit
                     }
                 }

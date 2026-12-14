@@ -80,11 +80,13 @@ fun SendScreen(
     var showText by remember { mutableStateOf(false) }
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = 160.dp),
-        modifier = Modifier.fillMaxSize(),
+        // The status bar's height is padding of the list itself (not of its content), so what scrolls up is
+        // cut off below the clock instead of running underneath it.
+        modifier = Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()),
         contentPadding = PaddingValues(
             start = 16.dp,
             end = 16.dp,
-            top = padding.calculateTopPadding() + 4.dp,
+            top = 4.dp,
             bottom = padding.calculateBottomPadding() + 16.dp,
         ),
         horizontalArrangement = Arrangement.spacedBy(12.dp),

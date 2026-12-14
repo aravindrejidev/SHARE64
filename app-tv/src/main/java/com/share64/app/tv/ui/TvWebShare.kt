@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -30,6 +31,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.share64.app.core.Formatting
+import com.share64.app.core.WebShareText
 import com.share64.app.tv.TvWebShareUi
 import com.share64.network.web.ClientState
 import com.share64.network.web.WebClient
@@ -118,6 +120,8 @@ fun TvWebShareDialog(
                     style = MaterialTheme.typography.bodyLarge,
                     color = scheme.onSurfaceVariant,
                 )
+
+                TvSessionLimits(web)
 
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     TvButton("Close", onClick = onDismiss, primary = true, modifier = Modifier.focusRequester(closeFocus))
@@ -259,6 +263,41 @@ private fun WebClientCard(
                 } else {
                     TvButton(if (denied) "Forget" else "Remove", onClick = { onRemove(c.id) })
                 }
+            }
+        }
+    }
+}
+
+/** The PIN, the time left and the download count of a protected or limited session. Nothing for a plain one. */
+@Composable
+private fun TvSessionLimits(web: TvWebShareUi) {
+    val pin = web.pin
+    if (pin == null && web.expiresAtMs <= 0L && web.downloadLimit <= 0) return
+    val scheme = MaterialTheme.colorScheme
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(web.expiresAtMs) {
+        while (web.expiresAtMs > 0L) {
+            now = System.currentTimeMillis()
+            delay(1000)
+        }
+    }
+    Surface(shape = RoundedCornerShape(24.dp), color = scheme.secondaryContainer, contentColor = scheme.onSecondaryContainer) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (pin != null) {
+                Text(
+                    "PIN  " + WebShareText.spacedPin(pin),
+                    style = MaterialTheme.typography.headlineMedium.copy(fontFamily = FontFamily.Monospace),
+                )
+                Text("Tell it to the person you share with. It is asked before anyone can join.", style = MaterialTheme.typography.bodyMedium)
+            }
+            if (web.expiresAtMs > 0L) {
+                Text("Ends in ${WebShareText.countdown(web.expiresAtMs - now)}", style = MaterialTheme.typography.titleMedium)
+            }
+            if (web.downloadLimit > 0) {
+                Text(WebShareText.downloads(web.downloads, web.downloadLimit), style = MaterialTheme.typography.titleMedium)
             }
         }
     }

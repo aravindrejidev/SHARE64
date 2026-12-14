@@ -64,17 +64,28 @@ internal class ShareNotifications(private val context: Context) {
         return b.build()
     }
 
-    fun offer(transferId: Long, fileName: String, sender: String, sizeText: String): Notification =
-        builder(CH_OFFERS)
+    /**
+     * An incoming offer. [lowSpaceText] (not null when the file will not fit) replaces the Accept button with
+     * a warning: accepting would only be refused a moment later.
+     */
+    fun offer(transferId: Long, fileName: String, sender: String, sizeText: String, lowSpaceText: String? = null): Notification {
+        val b = builder(CH_OFFERS)
             .setSmallIcon(R.drawable.ic_stat_logo)
             .setContentTitle("Incoming file from $sender")
-            .setContentText("$fileName · $sizeText")
+            .setContentText(lowSpaceText ?: "$fileName · $sizeText")
             .setContentIntent(openApp())
             .setCategory(Notification.CATEGORY_MESSAGE)
             .setAutoCancel(true)
-            .addAction(action("Accept", serviceAction(ShareService.ACTION_ACCEPT, transferId, notificationId(transferId, 1))))
+        if (lowSpaceText != null) {
+            b.setStyle(Notification.BigTextStyle().bigText("$fileName · $sizeText\n$lowSpaceText"))
+        } else {
+            b.addAction(action("Accept", serviceAction(ShareService.ACTION_ACCEPT, transferId, notificationId(transferId, 1))))
+        }
+        return b
             .addAction(action("Decline", serviceAction(ShareService.ACTION_DECLINE, transferId, notificationId(transferId, 2))))
+            .addAction(action("Block", serviceAction(ShareService.ACTION_BLOCK, transferId, notificationId(transferId, 3))))
             .build()
+    }
 
     fun received(fileName: String, uri: Uri?, mime: String, location: String): Notification {
         val b = builder(CH_DONE)

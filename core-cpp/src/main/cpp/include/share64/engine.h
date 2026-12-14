@@ -44,6 +44,9 @@ class Engine {
   // The devices we have paired with (ids as above). Replaces the whole set. Files from these devices can be
   // accepted automatically (Config::auto_accept_trusted) and are reported with trusted = true.
   void set_trusted(const std::vector<std::string>& ids);
+  // The devices the person blocked (ids as above). Replaces the whole set. A blocked device is refused
+  // before anything is shown to the person, even when auto-accept is on; it is never trusted or paired.
+  void set_blocked(const std::vector<std::string>& ids);
   // The pairing code on display (a random 16..64 byte secret that is also in the QR code). A device that
   // scans the code proves it knows the secret and becomes trusted at once. Empty clears the code.
   void set_pairing_secret(const std::string& secret);

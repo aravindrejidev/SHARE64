@@ -41,6 +41,17 @@ class SecureContext {
     for (const auto& id : ids) trusted_.insert(id);
   }
 
+  // Blocked devices: the person never wants an offer from them. Checked right after the handshake.
+  bool is_blocked(const std::string& id_hex) const {
+    std::lock_guard<std::mutex> g(mu_);
+    return blocked_.count(id_hex) != 0;
+  }
+  void set_blocked(const std::vector<std::string>& ids) {
+    std::lock_guard<std::mutex> g(mu_);
+    blocked_.clear();
+    for (const auto& id : ids) blocked_.insert(id);
+  }
+
   // The pairing code on display (empty = none). Devices that prove they scanned it become trusted.
   std::vector<uint8_t> pairing_secret() const {
     std::lock_guard<std::mutex> g(mu_);
@@ -58,6 +69,7 @@ class SecureContext {
  private:
   mutable std::mutex mu_;
   std::set<std::string> trusted_;
+  std::set<std::string> blocked_;
   std::vector<uint8_t> secret_;
 };
 

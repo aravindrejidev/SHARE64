@@ -11,10 +11,20 @@ data class WebFileInfo(val id: String, val name: String, val size: Long, val mim
 
 data class WebManifest(val sender: String, val files: List<WebFileInfo>)
 
-enum class WebAccess { APPROVED, PENDING, DENIED, FULL, NONE }
+/**
+ * What the host answered to a knock. [PIN] / [BAD_PIN]: the share asks for a PIN (none given / a wrong one),
+ * [ENDED]: its time or download limit is over, [TOO_MANY]: too many wrong PINs from this device for now.
+ */
+enum class WebAccess { APPROVED, PENDING, DENIED, FULL, NONE, PIN, BAD_PIN, ENDED, TOO_MANY }
 
 /** The sender revoked this device (or the session ended) while we were talking to it. */
 class WebShareRefused(message: String) : IOException(message)
+
+/** The share's time or download limit is over. */
+class WebShareEnded(message: String) : IOException(message)
+
+/** The share has handed out as many downloads as it allows. */
+class WebShareLimit(message: String) : IOException(message)
 
 /**
  * The app's side of a "share with anyone" link: asks the host for access, reads the file list and
@@ -37,14 +47,16 @@ class WebShareClient(private val link: WebShareLink, private val deviceLabel: St
     }
 
     /** Knocks on the door: the host's phone shows an "Allow?" prompt unless it auto-allows. */
-    fun requestAccess(): WebAccess = access(post = true)
+    fun requestAccess(pin: String? = null): WebAccess = access(post = true, pin = pin)
 
-    fun pollAccess(): WebAccess = access(post = false)
+    fun pollAccess(): WebAccess = access(post = false, pin = null)
 
-    private fun access(post: Boolean): WebAccess {
-        val body = if (post) ("label=" + enc(deviceLabel)).toByteArray() else null
+    private fun access(post: Boolean, pin: String?): WebAccess {
+        val form = "label=" + enc(deviceLabel) + (if (pin.isNullOrEmpty()) "" else "&pin=" + enc(pin))
+        val body = if (post) form.toByteArray() else null
         val headers = if (post) mapOf("Content-Type" to "application/x-www-form-urlencoded") else emptyMap()
         MiniHttp.request(if (post) "POST" else "GET", link.host, link.port, path("access"), headers, body).use { res ->
+            if (res.status == 429) return WebAccess.TOO_MANY
             if (res.status != 200) throw IOException("The share answered with HTTP ${res.status}")
             val json = parseObject(res.readText())
             if (json["app"] != "share64") throw IOException("That is not a SHARE64 share")
@@ -55,6 +67,9 @@ class WebShareClient(private val link: WebShareLink, private val deviceLabel: St
                 "pending" -> WebAccess.PENDING
                 "denied" -> WebAccess.DENIED
                 "full" -> WebAccess.FULL
+                "pin" -> WebAccess.PIN
+                "badpin" -> WebAccess.BAD_PIN
+                "ended" -> WebAccess.ENDED
                 else -> WebAccess.NONE
             }
         }
@@ -63,6 +78,7 @@ class WebShareClient(private val link: WebShareLink, private val deviceLabel: St
     fun manifest(): WebManifest {
         MiniHttp.request("GET", link.host, link.port, path("manifest.json")).use { res ->
             if (res.status == 403) throw WebShareRefused("Not allowed (yet)")
+            if (res.status == 410) throw WebShareEnded("This share has ended")
             if (res.status != 200) throw IOException("The share answered with HTTP ${res.status}")
             val json = parseObject(res.readText())
             val files = (json["files"] as? List<*>)?.mapNotNull { f ->
@@ -95,7 +111,12 @@ class WebShareClient(private val link: WebShareLink, private val deviceLabel: St
             val append = when (res.status) {
                 200 -> false
                 206 -> true
-                403 -> throw WebShareRefused("The sender no longer allows this device")
+                403 -> {
+                    val reason = try { res.readText() } catch (_: IOException) { "" }
+                    if (reason.contains("\"limit\"")) throw WebShareLimit("The download limit of this share was reached")
+                    throw WebShareRefused("The sender no longer allows this device")
+                }
+                410 -> throw WebShareEnded("This share has ended")
                 404 -> throw IOException("The sender removed this file")
                 416 -> {
                     dest.delete()

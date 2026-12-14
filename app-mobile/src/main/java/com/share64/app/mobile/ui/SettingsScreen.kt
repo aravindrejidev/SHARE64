@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -54,8 +55,10 @@ import com.share64.app.core.UpdateText
 import com.share64.app.core.isActionable
 import com.share64.app.core.ThemeMode
 import com.share64.app.mobile.MainViewModel
+import com.share64.network.BlockedDevice
 import com.share64.network.PairedDevice
 import com.share64.network.PeerTxt
+import com.share64.network.web.WebShareLimits
 
 /** Full-screen settings: big title, then colour-accented groups of rounded rows. */
 @Composable
@@ -71,6 +74,8 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onOpenAbout: () -> Uni
     val scope = rememberCoroutineScope()
     val paired by vm.pairedDevices.collectAsStateWithLifecycle()
     var showPaired by remember { mutableStateOf(false) }
+    val blocked by vm.blockedDevices.collectAsStateWithLifecycle()
+    var showBlocked by remember { mutableStateOf(false) }
 
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) vm.setDownloadFolder(uri)
@@ -86,11 +91,13 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onOpenAbout: () -> Uni
 
     Scaffold { padding ->
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            // The status bar's height is padding of the list itself (not of its content), so what scrolls up is
+            // cut off below the clock instead of running underneath it.
+            modifier = Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
-                top = padding.calculateTopPadding() + 4.dp,
+                top = 4.dp,
                 bottom = padding.calculateBottomPadding() + 40.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -114,7 +121,7 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onOpenAbout: () -> Uni
             item {
                 val active = ui.port
                 SettingRow(
-                    index = 0, count = 6, accent = 1,
+                    index = 0, count = 7, accent = 1,
                     icon = ShareIcons.Lan,
                     title = "Port",
                     subtitle = if (active > 0 && active != settings.port) "${settings.port} (in use: $active)" else settings.port.toString(),
@@ -123,7 +130,7 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onOpenAbout: () -> Uni
             }
             item {
                 SettingRow(
-                    index = 1, count = 6, accent = 1,
+                    index = 1, count = 7, accent = 1,
                     icon = Icons.Default.Settings,
                     title = "Keep receiving in background",
                     subtitle = "Stay visible to other devices while SHARE64 is closed",
@@ -133,7 +140,7 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onOpenAbout: () -> Uni
             }
             item {
                 SettingRow(
-                    index = 2, count = 6, accent = 1,
+                    index = 2, count = 7, accent = 1,
                     icon = Icons.Default.Settings,
                     title = "Accept files automatically",
                     subtitle = "Anyone on your Wi-Fi can send you files without asking. Leave off unless you trust the network.",
@@ -143,7 +150,7 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onOpenAbout: () -> Uni
             }
             item {
                 SettingRow(
-                    index = 3, count = 6, accent = 1,
+                    index = 3, count = 7, accent = 1,
                     icon = Icons.Default.CheckCircle,
                     title = "Accept from paired devices",
                     subtitle = "Files from devices you paired by scanning a QR code arrive without asking.",
@@ -153,7 +160,7 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onOpenAbout: () -> Uni
             }
             item {
                 SettingRow(
-                    index = 4, count = 6, accent = 1,
+                    index = 4, count = 7, accent = 1,
                     icon = Icons.Default.Person,
                     title = "Paired devices",
                     subtitle = if (paired.isEmpty()) "None yet. Scan another device's QR code to pair."
@@ -163,7 +170,17 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onOpenAbout: () -> Uni
             }
             item {
                 SettingRow(
-                    index = 5, count = 6, accent = 1,
+                    index = 5, count = 7, accent = 1,
+                    icon = Icons.Default.Close,
+                    title = "Blocked devices",
+                    subtitle = if (blocked.isEmpty()) "None. Block a device from its incoming-file prompt."
+                    else blocked.joinToString(", ") { it.name },
+                    onClick = if (blocked.isEmpty()) null else ({ showBlocked = true }),
+                )
+            }
+            item {
+                SettingRow(
+                    index = 6, count = 7, accent = 1,
                     icon = ShareIcons.Lan,
                     title = "Your address",
                     subtitle = if (ui.addresses.isEmpty()) "Not connected to a network"
@@ -201,7 +218,7 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onOpenAbout: () -> Uni
             val folderRows = if (settings.customDownloadFolder) 2 else 1
             item {
                 SettingRow(
-                    index = 0, count = folderRows, accent = 2,
+                    index = 0, count = folderRows + 1, accent = 2,
                     icon = ShareIcons.Folder,
                     title = "Download folder",
                     subtitle = settings.downloadLabel,
@@ -211,13 +228,54 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onOpenAbout: () -> Uni
             if (settings.customDownloadFolder) {
                 item {
                     SettingRow(
-                        index = 1, count = 2, accent = 2,
+                        index = 1, count = 3, accent = 2,
                         icon = Icons.Default.Refresh,
                         title = "Use the default folder",
                         subtitle = "Downloads/SHARE64",
                         onClick = { vm.setDownloadFolder(null) },
                     )
                 }
+            }
+            item {
+                SettingRow(
+                    index = folderRows, count = folderRows + 1, accent = 2,
+                    icon = ShareIcons.Folder,
+                    title = "Sort files by type",
+                    subtitle = "Photos go to Pictures, videos to Movies and music to Music (in SHARE64 folders). Everything else stays in the download folder.",
+                    onClick = { vm.setSortByType(!settings.sortByType) },
+                    trailing = { Switch(checked = settings.sortByType, onCheckedChange = null) },
+                )
+            }
+
+            // ---- Share with anyone --------------------------------------------------
+            item { SectionLabel("Share with anyone") }
+            item {
+                SettingRow(
+                    index = 0, count = 3, accent = 1,
+                    icon = Icons.Default.CheckCircle,
+                    title = "Ask for a PIN",
+                    subtitle = "A new 4-digit PIN for every session, shown next to the QR code. Browsers must type it before they can ask to join.",
+                    onClick = { vm.setWebRequirePin(!settings.webRequirePin) },
+                    trailing = { Switch(checked = settings.webRequirePin, onCheckedChange = null) },
+                )
+            }
+            item {
+                SettingRow(
+                    index = 1, count = 3, accent = 1,
+                    icon = Icons.Default.Refresh,
+                    title = "Time limit",
+                    subtitle = webTimeLabel(settings.webTimeLimitMinutes) + ". Tap to change. The session ends by itself.",
+                    onClick = { vm.setWebTimeLimit(nextChoice(WebShareLimits.MINUTES, settings.webTimeLimitMinutes)) },
+                )
+            }
+            item {
+                SettingRow(
+                    index = 2, count = 3, accent = 1,
+                    icon = ShareIcons.ArrowDown,
+                    title = "Download limit",
+                    subtitle = webDownloadsLabel(settings.webDownloadLimit) + ". Tap to change. A ZIP counts as one.",
+                    onClick = { vm.setWebDownloadLimit(nextChoice(WebShareLimits.DOWNLOADS, settings.webDownloadLimit)) },
+                )
             }
 
             // ---- Appearance ---------------------------------------------------------
@@ -314,6 +372,14 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit, onOpenAbout: () -> Uni
         }
     }
 
+    if (showBlocked) {
+        BlockedDevicesDialog(
+            devices = blocked,
+            onUnblock = vm::unblock,
+            onDismiss = { showBlocked = false },
+        )
+    }
+
     if (showPaired) {
         PairedDevicesDialog(
             devices = paired,
@@ -407,6 +473,62 @@ private fun PairedDevicesDialog(devices: List<PairedDevice>, onForget: (String) 
         },
         confirmButton = { ExpressiveButton(onClick = onDismiss) { Text("Done") } },
     )
+}
+
+@Composable
+private fun BlockedDevicesDialog(devices: List<BlockedDevice>, onUnblock: (String) -> Unit, onDismiss: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(40.dp),
+        containerColor = scheme.surfaceContainerHigh,
+        title = { Text("Blocked devices", style = MaterialTheme.typography.headlineSmall) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (devices.isEmpty()) {
+                    Text("No blocked devices.", style = MaterialTheme.typography.bodyLarge)
+                }
+                devices.forEach { d ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(d.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "ID " + d.id.take(8),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
+                        ExpressiveButton(onClick = { onUnblock(d.id) }, kind = ButtonKind.Tonal) { Text("Unblock") }
+                    }
+                }
+                Text(
+                    "A blocked device can't send you anything, and you are never asked about it. It is not told that it was blocked.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = { ExpressiveButton(onClick = onDismiss) { Text("Done") } },
+    )
+}
+
+/** The next value of [choices] after [current], wrapping around (a value that is not in the list starts over). */
+private fun nextChoice(choices: List<Int>, current: Int): Int {
+    val i = choices.indexOf(current)
+    return choices[(i + 1) % choices.size]
+}
+
+private fun webTimeLabel(minutes: Int): String = when {
+    minutes <= 0 -> "No time limit"
+    minutes < 60 -> "Ends after $minutes minutes"
+    minutes == 60 -> "Ends after 1 hour"
+    else -> "Ends after ${minutes / 60} hours"
+}
+
+private fun webDownloadsLabel(count: Int): String = when {
+    count <= 0 -> "No download limit"
+    count == 1 -> "Ends after 1 file is downloaded"
+    else -> "Ends after $count files are downloaded"
 }
 
 /**

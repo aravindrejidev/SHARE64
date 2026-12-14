@@ -81,6 +81,7 @@ class ShareService : Service() {
             ACTION_STOP -> { shutdown(); return START_NOT_STICKY }
             ACTION_ACCEPT -> intent.transferId()?.let { node?.accept(it); notifier.cancel(ShareNotifications.offerId(it)) }
             ACTION_DECLINE -> intent.transferId()?.let { node?.decline(it); notifier.cancel(ShareNotifications.offerId(it)) }
+            ACTION_BLOCK -> intent.transferId()?.let { node?.blockSenderOf(it); notifier.cancel(ShareNotifications.offerId(it)) }
             ACTION_RESTART -> {
                 if (!settings.sharingEnabled) { shutdown(); return START_NOT_STICKY }
                 restartNode()
@@ -263,9 +264,14 @@ class ShareService : Service() {
     }
 
     private fun postOffer(s: TransferSnapshot) {
+        // Say right away when the file will not fit, instead of refusing it after the person pressed Accept.
+        val lack = SpaceCheck.shortageOf(applicationContext, s.id, s.totalBytes)
         notifier.notify(
             ShareNotifications.offerId(s.id),
-            notifier.offer(s.id, s.name, s.peerName ?: "another device", Formatting.bytes(s.totalBytes)),
+            notifier.offer(
+                s.id, s.name, s.peerName ?: "another device", Formatting.bytes(s.totalBytes),
+                lowSpaceText = lack?.let { SpaceCheck.describe(it) },
+            ),
         )
     }
 
@@ -284,7 +290,7 @@ class ShareService : Service() {
     private fun exportReceived(s: TransferSnapshot) {
         scope.launch(Dispatchers.IO) {
             val path = s.savedPath ?: return@launch
-            val result = FileExporter.export(applicationContext, File(path), s.name, settings.downloadTreeUri)
+            val result = FileExporter.export(applicationContext, File(path), s.name, settings.downloadTreeUri, settings.sortByType)
             // If exporting is impossible (Android 9-, folder permission lost, storage full) the file
             // simply stays in app storage and we say so.
             val location = result?.location ?: "app storage (Android/data/$packageName/files/Received)"
@@ -393,6 +399,7 @@ class ShareService : Service() {
         const val ACTION_STOP = "com.share64.action.STOP"
         const val ACTION_ACCEPT = "com.share64.action.ACCEPT"
         const val ACTION_DECLINE = "com.share64.action.DECLINE"
+        const val ACTION_BLOCK = "com.share64.action.BLOCK"
         const val ACTION_RESTART = "com.share64.action.RESTART"
         const val EXTRA_ID = "transfer_id"
 

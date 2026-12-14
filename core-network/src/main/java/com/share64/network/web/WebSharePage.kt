@@ -50,6 +50,8 @@ h1{font-size:34px;line-height:1.1;font-weight:900;letter-spacing:-.8px;margin:0 
 .row{display:flex;gap:8px;flex:none}
 .bar{position:fixed;left:0;right:0;bottom:0;padding:12px 16px calc(14px + env(safe-area-inset-bottom));background:linear-gradient(transparent,var(--bg) 35%);display:flex;justify-content:center}
 .bar .btn{width:100%;max-width:608px;text-align:center;font-size:17px;padding:17px 20px;background:var(--tert);color:var(--ontert)}
+.pin{width:100%;max-width:260px;margin-top:18px;font:800 30px/1 system-ui,sans-serif;letter-spacing:.3em;text-indent:.3em;text-align:center;padding:14px 8px;border-radius:22px;border:2px solid var(--card2);background:var(--bg);color:var(--ink)}
+.pin:focus{outline:none;border-color:var(--pri)}
 .note{text-align:center;color:var(--mut);font-size:13px;margin-top:18px}
 [hidden]{display:none!important}
 </style>
@@ -67,8 +69,8 @@ h1{font-size:34px;line-height:1.1;font-weight:900;letter-spacing:-.8px;margin:0 
 var ml=/^ml/i.test(navigator.language||"");
 var T={
  en:{connecting:"Connecting\u2026",waitT:"Waiting for permission",waitD:"%s needs to tap Allow on their phone. Your files will appear here.",denied:"Access was declined",deniedD:"The sender did not allow this device.",full:"Too many devices",fullD:"This share is full right now. Ask the sender to remove a device.",stopped:"Sharing has stopped",stoppedD:"The sender stopped sharing, or you left the Wi-Fi / hotspot.",retry:"Try again",
-  head:"%s is sharing with you",files:"files",file:"file",dl:"Download",view:"View",zip:"Download all as ZIP",app:"Have SHARE64? Open in the app",note:"Files go straight from the sender's phone over the local network.",none:"No files in this share."},
- ml:{connecting:"\u0d15\u0d23\u0d15\u0d4d\u0d1f\u0d4d \u0d1a\u0d46\u0d2f\u0d4d\u0d2f\u0d41\u0d28\u0d4d\u0d28\u0d41\u2026",waitT:"\u0d05\u0d28\u0d41\u0d2e\u0d24\u0d3f\u0d15\u0d4d\u0d15\u0d3e\u0d2f\u0d3f \u0d15\u0d3e\u0d24\u0d4d\u0d24\u0d3f\u0d30\u0d3f\u0d15\u0d4d\u0d15\u0d41\u0d28\u0d4d\u0d28\u0d41",waitD:"%s \u0d2b\u0d4b\u0d23\u0d3f\u0d7d Allow \u0d05\u0d2e\u0d7c\u0d24\u0d4d\u0d24\u0d41\u0d28\u0d4d\u0d28\u0d24\u0d41\u0d35\u0d30\u0d46 \u0d15\u0d3e\u0d24\u0d4d\u0d24\u0d3f\u0d30\u0d3f\u0d15\u0d4d\u0d15\u0d42. \u0d2b\u0d2f\u0d32\u0d41\u0d15\u0d7e \u0d07\u0d35\u0d3f\u0d1f\u0d46 \u0d24\u0d46\u0d33\u0d3f\u0d2f\u0d41\u0d02.",denied:"\u0d05\u0d28\u0d41\u0d2e\u0d24\u0d3f \u0d28\u0d3f\u0d37\u0d47\u0d27\u0d3f\u0d1a\u0d4d\u0d1a\u0d41",deniedD:"\u0d05\u0d2f\u0d15\u0d4d\u0d15\u0d41\u0d28\u0d4d\u0d28\u0d2f\u0d3e\u0d7e \u0d08 \u0d09\u0d2a\u0d15\u0d30\u0d23\u0d24\u0d4d\u0d24\u0d46 \u0d05\u0d28\u0d41\u0d35\u0d26\u0d3f\u0d1a\u0d4d\u0d1a\u0d3f\u0d32\u0d4d\u0d32.",full:"\u0d09\u0d2a\u0d15\u0d30\u0d23\u0d19\u0d4d\u0d19\u0d33\u0d41\u0d1f\u0d46 \u0d2a\u0d30\u0d3f\u0d27\u0d3f \u0d0e\u0d24\u0d4d\u0d24\u0d3f",fullD:"\u0d07\u0d2a\u0d4d\u0d2a\u0d4b\u0d7e \u0d15\u0d42\u0d1f\u0d41\u0d24\u0d7d \u0d09\u0d2a\u0d15\u0d30\u0d23\u0d19\u0d4d\u0d19\u0d7e \u0d1a\u0d47\u0d7c\u0d15\u0d4d\u0d15\u0d3e\u0d28\u0d3e\u0d35\u0d3f\u0d32\u0d4d\u0d32. \u0d05\u0d2f\u0d15\u0d4d\u0d15\u0d41\u0d28\u0d4d\u0d28\u0d2f\u0d3e\u0d33\u0d4b\u0d1f\u0d4d \u0d12\u0d30\u0d41 \u0d09\u0d2a\u0d15\u0d30\u0d23\u0d02 \u0d28\u0d40\u0d15\u0d4d\u0d15\u0d3e\u0d7b \u0d2a\u0d31\u0d2f\u0d42.",stopped:"\u0d2a\u0d19\u0d4d\u0d15\u0d3f\u0d1f\u0d7d \u0d28\u0d3f\u0d7c\u0d24\u0d4d\u0d24\u0d3f",stoppedD:"\u0d05\u0d2f\u0d15\u0d4d\u0d15\u0d41\u0d28\u0d4d\u0d28\u0d2f\u0d3e\u0d7e \u0d2a\u0d19\u0d4d\u0d15\u0d3f\u0d1f\u0d7d \u0d28\u0d3f\u0d7c\u0d24\u0d4d\u0d24\u0d3f, \u0d05\u0d32\u0d4d\u0d32\u0d46\u0d19\u0d4d\u0d15\u0d3f\u0d7d \u0d28\u0d3f\u0d19\u0d4d\u0d19\u0d7e Wi-Fi / hotspot \u0d35\u0d3f\u0d1f\u0d4d\u0d1f\u0d41.",retry:"\u0d35\u0d40\u0d23\u0d4d\u0d1f\u0d41\u0d02 \u0d36\u0d4d\u0d30\u0d2e\u0d3f\u0d15\u0d4d\u0d15\u0d42",head:"%s \u0d28\u0d3f\u0d19\u0d4d\u0d19\u0d33\u0d41\u0d2e\u0d3e\u0d2f\u0d3f \u0d2b\u0d2f\u0d32\u0d41\u0d15\u0d7e \u0d2a\u0d19\u0d4d\u0d15\u0d3f\u0d1f\u0d41\u0d28\u0d4d\u0d28\u0d41",files:"\u0d2b\u0d2f\u0d32\u0d41\u0d15\u0d7e",file:"\u0d2b\u0d2f\u0d7d",dl:"\u0d21\u0d57\u0d7a\u0d32\u0d4b\u0d21\u0d4d",view:"\u0d15\u0d3e\u0d23\u0d41\u0d15",zip:"\u0d0e\u0d32\u0d4d\u0d32\u0d3e\u0d02 ZIP \u0d06\u0d2f\u0d3f \u0d21\u0d57\u0d7a\u0d32\u0d4b\u0d21\u0d4d \u0d1a\u0d46\u0d2f\u0d4d\u0d2f\u0d42",app:"SHARE64 \u0d09\u0d23\u0d4d\u0d1f\u0d4b? \u0d06\u0d2a\u0d4d\u0d2a\u0d3f\u0d7d \u0d24\u0d41\u0d31\u0d15\u0d4d\u0d15\u0d42",note:"\u0d2b\u0d2f\u0d32\u0d41\u0d15\u0d7e \u0d05\u0d2f\u0d15\u0d4d\u0d15\u0d41\u0d28\u0d4d\u0d28\u0d2f\u0d3e\u0d33\u0d41\u0d1f\u0d46 \u0d2b\u0d4b\u0d23\u0d3f\u0d7d \u0d28\u0d3f\u0d28\u0d4d\u0d28\u0d4d \u0d32\u0d4b\u0d15\u0d4d\u0d15\u0d7d \u0d28\u0d46\u0d31\u0d4d\u0d31\u0d4d\u200c\u0d35\u0d7c\u0d15\u0d4d\u0d15\u0d4d \u0d35\u0d34\u0d3f \u0d28\u0d47\u0d30\u0d3f\u0d1f\u0d4d\u0d1f\u0d4d \u0d35\u0d30\u0d41\u0d28\u0d4d\u0d28\u0d41.",none:"\u0d08 \u0d2a\u0d19\u0d4d\u0d15\u0d3f\u0d1f\u0d32\u0d3f\u0d7d \u0d2b\u0d2f\u0d32\u0d41\u0d15\u0d33\u0d3f\u0d32\u0d4d\u0d32."}
+  head:"%s is sharing with you",files:"files",file:"file",dl:"Download",view:"View",zip:"Download all as ZIP",app:"Have SHARE64? Open in the app",note:"Files go straight from the sender's phone over the local network.",none:"No files in this share.",pinT:"Enter the PIN",pinD:"This share is protected. Ask the sender for the PIN shown on their screen.",pinBad:"Wrong PIN",pinGo:"Continue",ended:"This share has ended",endedD:"Its time limit or download limit was reached.",many:"Too many tries",manyD:"Wait a minute and try again."},
+ ml:{connecting:"\u0d15\u0d23\u0d15\u0d4d\u0d1f\u0d4d \u0d1a\u0d46\u0d2f\u0d4d\u0d2f\u0d41\u0d28\u0d4d\u0d28\u0d41\u2026",waitT:"\u0d05\u0d28\u0d41\u0d2e\u0d24\u0d3f\u0d15\u0d4d\u0d15\u0d3e\u0d2f\u0d3f \u0d15\u0d3e\u0d24\u0d4d\u0d24\u0d3f\u0d30\u0d3f\u0d15\u0d4d\u0d15\u0d41\u0d28\u0d4d\u0d28\u0d41",waitD:"%s \u0d2b\u0d4b\u0d23\u0d3f\u0d7d Allow \u0d05\u0d2e\u0d7c\u0d24\u0d4d\u0d24\u0d41\u0d28\u0d4d\u0d28\u0d24\u0d41\u0d35\u0d30\u0d46 \u0d15\u0d3e\u0d24\u0d4d\u0d24\u0d3f\u0d30\u0d3f\u0d15\u0d4d\u0d15\u0d42. \u0d2b\u0d2f\u0d32\u0d41\u0d15\u0d7e \u0d07\u0d35\u0d3f\u0d1f\u0d46 \u0d24\u0d46\u0d33\u0d3f\u0d2f\u0d41\u0d02.",denied:"\u0d05\u0d28\u0d41\u0d2e\u0d24\u0d3f \u0d28\u0d3f\u0d37\u0d47\u0d27\u0d3f\u0d1a\u0d4d\u0d1a\u0d41",deniedD:"\u0d05\u0d2f\u0d15\u0d4d\u0d15\u0d41\u0d28\u0d4d\u0d28\u0d2f\u0d3e\u0d7e \u0d08 \u0d09\u0d2a\u0d15\u0d30\u0d23\u0d24\u0d4d\u0d24\u0d46 \u0d05\u0d28\u0d41\u0d35\u0d26\u0d3f\u0d1a\u0d4d\u0d1a\u0d3f\u0d32\u0d4d\u0d32.",full:"\u0d09\u0d2a\u0d15\u0d30\u0d23\u0d19\u0d4d\u0d19\u0d33\u0d41\u0d1f\u0d46 \u0d2a\u0d30\u0d3f\u0d27\u0d3f \u0d0e\u0d24\u0d4d\u0d24\u0d3f",fullD:"\u0d07\u0d2a\u0d4d\u0d2a\u0d4b\u0d7e \u0d15\u0d42\u0d1f\u0d41\u0d24\u0d7d \u0d09\u0d2a\u0d15\u0d30\u0d23\u0d19\u0d4d\u0d19\u0d7e \u0d1a\u0d47\u0d7c\u0d15\u0d4d\u0d15\u0d3e\u0d28\u0d3e\u0d35\u0d3f\u0d32\u0d4d\u0d32. \u0d05\u0d2f\u0d15\u0d4d\u0d15\u0d41\u0d28\u0d4d\u0d28\u0d2f\u0d3e\u0d33\u0d4b\u0d1f\u0d4d \u0d12\u0d30\u0d41 \u0d09\u0d2a\u0d15\u0d30\u0d23\u0d02 \u0d28\u0d40\u0d15\u0d4d\u0d15\u0d3e\u0d7b \u0d2a\u0d31\u0d2f\u0d42.",stopped:"\u0d2a\u0d19\u0d4d\u0d15\u0d3f\u0d1f\u0d7d \u0d28\u0d3f\u0d7c\u0d24\u0d4d\u0d24\u0d3f",stoppedD:"\u0d05\u0d2f\u0d15\u0d4d\u0d15\u0d41\u0d28\u0d4d\u0d28\u0d2f\u0d3e\u0d7e \u0d2a\u0d19\u0d4d\u0d15\u0d3f\u0d1f\u0d7d \u0d28\u0d3f\u0d7c\u0d24\u0d4d\u0d24\u0d3f, \u0d05\u0d32\u0d4d\u0d32\u0d46\u0d19\u0d4d\u0d15\u0d3f\u0d7d \u0d28\u0d3f\u0d19\u0d4d\u0d19\u0d7e Wi-Fi / hotspot \u0d35\u0d3f\u0d1f\u0d4d\u0d1f\u0d41.",retry:"\u0d35\u0d40\u0d23\u0d4d\u0d1f\u0d41\u0d02 \u0d36\u0d4d\u0d30\u0d2e\u0d3f\u0d15\u0d4d\u0d15\u0d42",head:"%s \u0d28\u0d3f\u0d19\u0d4d\u0d19\u0d33\u0d41\u0d2e\u0d3e\u0d2f\u0d3f \u0d2b\u0d2f\u0d32\u0d41\u0d15\u0d7e \u0d2a\u0d19\u0d4d\u0d15\u0d3f\u0d1f\u0d41\u0d28\u0d4d\u0d28\u0d41",files:"\u0d2b\u0d2f\u0d32\u0d41\u0d15\u0d7e",file:"\u0d2b\u0d2f\u0d7d",dl:"\u0d21\u0d57\u0d7a\u0d32\u0d4b\u0d21\u0d4d",view:"\u0d15\u0d3e\u0d23\u0d41\u0d15",zip:"\u0d0e\u0d32\u0d4d\u0d32\u0d3e\u0d02 ZIP \u0d06\u0d2f\u0d3f \u0d21\u0d57\u0d7a\u0d32\u0d4b\u0d21\u0d4d \u0d1a\u0d46\u0d2f\u0d4d\u0d2f\u0d42",app:"SHARE64 \u0d09\u0d23\u0d4d\u0d1f\u0d4b? \u0d06\u0d2a\u0d4d\u0d2a\u0d3f\u0d7d \u0d24\u0d41\u0d31\u0d15\u0d4d\u0d15\u0d42",note:"\u0d2b\u0d2f\u0d32\u0d41\u0d15\u0d7e \u0d05\u0d2f\u0d15\u0d4d\u0d15\u0d41\u0d28\u0d4d\u0d28\u0d2f\u0d3e\u0d33\u0d41\u0d1f\u0d46 \u0d2b\u0d4b\u0d23\u0d3f\u0d7d \u0d28\u0d3f\u0d28\u0d4d\u0d28\u0d4d \u0d32\u0d4b\u0d15\u0d4d\u0d15\u0d7d \u0d28\u0d46\u0d31\u0d4d\u0d31\u0d4d\u200c\u0d35\u0d7c\u0d15\u0d4d\u0d15\u0d4d \u0d35\u0d34\u0d3f \u0d28\u0d47\u0d30\u0d3f\u0d1f\u0d4d\u0d1f\u0d4d \u0d35\u0d30\u0d41\u0d28\u0d4d\u0d28\u0d41.",none:"\u0d08 \u0d2a\u0d19\u0d4d\u0d15\u0d3f\u0d1f\u0d32\u0d3f\u0d7d \u0d2b\u0d2f\u0d32\u0d41\u0d15\u0d33\u0d3f\u0d32\u0d4d\u0d32.",pinT:"\u0d2a\u0d3f\u0d7b \u0d28\u0d7d\u0d15\u0d41\u0d15",pinD:"\u0d08 \u0d37\u0d46\u0d2f\u0d7c \u0d38\u0d41\u0d30\u0d15\u0d4d\u0d37\u0d3f\u0d24\u0d2e\u0d3e\u0d23\u0d4d. \u0d05\u0d2f\u0d15\u0d4d\u0d15\u0d41\u0d28\u0d4d\u0d28\u0d2f\u0d3e\u0d33\u0d41\u0d1f\u0d46 \u0d38\u0d4d\u0d15\u0d4d\u0d30\u0d40\u0d28\u0d3f\u0d7d \u0d15\u0d3e\u0d23\u0d41\u0d28\u0d4d\u0d28 \u0d2a\u0d3f\u0d7b \u0d1a\u0d4b\u0d26\u0d3f\u0d1a\u0d4d\u0d1a\u0d4d \u0d28\u0d7d\u0d15\u0d41\u0d15.",pinBad:"\u0d2a\u0d3f\u0d7b \u0d24\u0d46\u0d31\u0d4d\u0d31\u0d3e\u0d23\u0d4d",pinGo:"\u0d24\u0d41\u0d1f\u0d30\u0d41\u0d15",ended:"\u0d37\u0d46\u0d2f\u0d7c \u0d05\u0d35\u0d38\u0d3e\u0d28\u0d3f\u0d1a\u0d4d\u0d1a\u0d41",endedD:"\u0d38\u0d2e\u0d2f\u0d2a\u0d30\u0d3f\u0d27\u0d3f\u0d2f\u0d4b \u0d21\u0d57\u0d7a\u0d32\u0d4b\u0d21\u0d4d \u0d2a\u0d30\u0d3f\u0d27\u0d3f\u0d2f\u0d4b \u0d0e\u0d24\u0d4d\u0d24\u0d3f.",many:"\u0d35\u0d33\u0d30\u0d46\u0d2f\u0d27\u0d3f\u0d15\u0d02 \u0d36\u0d4d\u0d30\u0d2e\u0d19\u0d4d\u0d19\u0d7e",manyD:"\u0d12\u0d30\u0d41 \u0d2e\u0d3f\u0d28\u0d3f\u0d31\u0d4d\u0d31\u0d4d \u0d15\u0d34\u0d3f\u0d1e\u0d4d\u0d1e\u0d4d \u0d35\u0d40\u0d23\u0d4d\u0d1f\u0d41\u0d02 \u0d36\u0d4d\u0d30\u0d2e\u0d3f\u0d15\u0d4d\u0d15\u0d41\u0d15."}
 };
 var L=T[ml?"ml":"en"];
 function t(k,a){var s=L[k]||T.en[k]||k;return a===undefined?s:s.replace("%s",a);}
@@ -91,15 +93,15 @@ function icon(f){var m=f.mime||"",x=(f.name.split(".").pop()||"").toLowerCase();
 
 function status(kind,title,detail,spin){
  clear();
- var h=el("div","hero"+(kind==="err"?" err":""));
+ var h=el("div","hero"+(kind==="err"||kind==="end"?" err":""));
  if(spin){var r=el("div","rings");r.appendChild(el("i"));r.appendChild(el("i"));var s=blobSvg();s.removeAttribute("id");r.appendChild(s);h.appendChild(r);}
  h.appendChild(el("h2","",title));h.appendChild(el("p","",detail||""));
  if(kind==="err"){var b=el("button","btn t",t("retry"));b.style.marginTop="16px";b.onclick=start;h.appendChild(b);}
  app.appendChild(h);
 }
 
-function post(){var lbl=(/iPhone|iPad/.test(navigator.userAgent)?"iPhone":/Android/.test(navigator.userAgent)?"Android":/Mac/.test(navigator.platform)?"Mac":/Win/.test(navigator.platform)?"Windows":"Browser");
- return fetch(base+"access"+(client?"?c="+encodeURIComponent(client):""),{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:"label="+encodeURIComponent(lbl),credentials:"same-origin"});}
+function post(pin){var lbl=(/iPhone|iPad/.test(navigator.userAgent)?"iPhone":/Android/.test(navigator.userAgent)?"Android":/Mac/.test(navigator.platform)?"Mac":/Win/.test(navigator.platform)?"Windows":"Browser");
+ return fetch(base+"access"+(client?"?c="+encodeURIComponent(client):""),{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:"label="+encodeURIComponent(lbl)+(pin?"&pin="+encodeURIComponent(pin):""),credentials:"same-origin"});}
 function poll(){return fetch(url("access"),{credentials:"same-origin"});}
 
 function handle(j){
@@ -107,15 +109,29 @@ function handle(j){
  if(j.client)client=j.client;
  if(j.state==="approved")return load();
  if(j.state==="pending"){status("ok",t("waitT"),t("waitD",sender),true);pollTimer=setTimeout(function(){poll().then(function(r){return r.json();}).then(function(x){if(x.state==="none"){return post().then(function(r){return r.json();}).then(handle);}handle(x);}).catch(fail);},1200);return;}
+ if(j.state==="pin"||j.state==="badpin")return askPin(j.state==="badpin");
+ if(j.state==="ended")return status("end",t("ended"),t("endedD"));
+ if(j.state==="toomany")return status("end",t("many"),t("manyD"));
  if(j.state==="denied")return status("err",t("denied"),t("deniedD"));
  if(j.state==="full")return status("err",t("full"),t("fullD"));
  if(j.state==="none")return post().then(function(r){return r.json();}).then(handle).catch(fail);
  fail();
 }
+function askPin(bad){
+ clearTimeout(pollTimer);clear();
+ var h=el("div","hero"+(bad?" err":""));
+ h.appendChild(el("h2","",t(bad?"pinBad":"pinT")));h.appendChild(el("p","",t("pinD")));
+ var f=el("form");var i=el("input","pin");i.type="text";i.inputMode="numeric";i.autocomplete="off";i.maxLength=8;i.setAttribute("aria-label","PIN");
+ var b=el("button","btn",t("pinGo"));b.type="submit";b.style.marginTop="16px";b.style.display="block";b.style.marginLeft="auto";b.style.marginRight="auto";
+ f.appendChild(i);f.appendChild(b);
+ f.onsubmit=function(e){e.preventDefault();var v=i.value.replace(/\s/g,"");if(!v)return;
+  post(v).then(function(r){if(r.status===429)return {state:"toomany"};return r.json();}).then(handle).catch(fail);};
+ h.appendChild(f);app.appendChild(h);i.focus();
+}
 function fail(){clearTimeout(pollTimer);status("err",t("stopped"),t("stoppedD"));}
 
 function load(){
- fetch(url("manifest.json"),{credentials:"same-origin"}).then(function(r){if(r.status===403)return start();return r.json().then(render);}).catch(fail);
+ fetch(url("manifest.json"),{credentials:"same-origin"}).then(function(r){if(r.status===403)return start();if(r.status===410)return handle({state:"ended"});return r.json().then(render);}).catch(fail);
 }
 function render(m){
  clear();

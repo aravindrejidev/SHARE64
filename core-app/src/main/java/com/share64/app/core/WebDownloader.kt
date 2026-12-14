@@ -16,7 +16,7 @@ data class SavedFile(val name: String, val uri: String?, val location: String)
 
 /** Why a web download could not start or finish, in terms the UI can explain. */
 class WebDownloadException(val kind: Kind, message: String) : IOException(message) {
-    enum class Kind { UNREACHABLE, DENIED, FULL, TIMED_OUT, REVOKED, DISK, FAILED }
+    enum class Kind { UNREACHABLE, DENIED, FULL, TIMED_OUT, REVOKED, DISK, FAILED, PIN_REQUIRED, BAD_PIN, ENDED, LIMIT, TOO_MANY_TRIES }
 }
 
 /**
@@ -35,10 +35,13 @@ class WebDownloader(
     private val client = WebShareClient(link, deviceLabel)
     private val key = link.token.take(10)
 
-    /** Asks for access, waits until the host decides, and returns the file list. */
-    suspend fun connect(onWaiting: (sender: String) -> Unit): WebManifest = withContext(Dispatchers.IO) {
+    /**
+     * Asks for access, waits until the host decides, and returns the file list. A share with a PIN answers with
+     * [WebDownloadException.Kind.PIN_REQUIRED] (or BAD_PIN for a wrong one): ask the person and call again with [pin].
+     */
+    suspend fun connect(pin: String? = null, onWaiting: (sender: String) -> Unit): WebManifest = withContext(Dispatchers.IO) {
         var state = try {
-            client.requestAccess()
+            client.requestAccess(pin)
         } catch (e: IOException) {
             throw WebDownloadException(WebDownloadException.Kind.UNREACHABLE, e.message ?: "unreachable")
         }
@@ -50,6 +53,10 @@ class WebDownloader(
                 WebAccess.APPROVED -> break
                 WebAccess.DENIED -> throw WebDownloadException(WebDownloadException.Kind.DENIED, "declined")
                 WebAccess.FULL -> throw WebDownloadException(WebDownloadException.Kind.FULL, "full")
+                WebAccess.PIN -> throw WebDownloadException(WebDownloadException.Kind.PIN_REQUIRED, "PIN needed")
+                WebAccess.BAD_PIN -> throw WebDownloadException(WebDownloadException.Kind.BAD_PIN, "wrong PIN")
+                WebAccess.ENDED -> throw WebDownloadException(WebDownloadException.Kind.ENDED, "ended")
+                WebAccess.TOO_MANY -> throw WebDownloadException(WebDownloadException.Kind.TOO_MANY_TRIES, "too many tries")
                 WebAccess.PENDING, WebAccess.NONE -> {
                     if (!announced) {
                         announced = true
@@ -58,7 +65,7 @@ class WebDownloader(
                     if (System.currentTimeMillis() > deadline) throw WebDownloadException(WebDownloadException.Kind.TIMED_OUT, "no answer")
                     delay(pollEveryMs)
                     state = try {
-                        if (state == WebAccess.NONE) client.requestAccess() else client.pollAccess()
+                        if (state == WebAccess.NONE) client.requestAccess(pin) else client.pollAccess()
                     } catch (e: IOException) {
                         throw WebDownloadException(WebDownloadException.Kind.UNREACHABLE, e.message ?: "unreachable")
                     }
@@ -69,6 +76,8 @@ class WebDownloader(
             client.manifest()
         } catch (e: WebShareRefused) {
             throw WebDownloadException(WebDownloadException.Kind.REVOKED, e.message ?: "revoked")
+        } catch (e: WebShareEnded) {
+            throw WebDownloadException(WebDownloadException.Kind.ENDED, e.message ?: "ended")
         } catch (e: IOException) {
             throw WebDownloadException(WebDownloadException.Kind.FAILED, e.message ?: "failed")
         }
@@ -99,6 +108,10 @@ class WebDownloader(
                     break
                 } catch (e: WebShareRefused) {
                     throw WebDownloadException(WebDownloadException.Kind.REVOKED, e.message ?: "revoked")
+                } catch (e: WebShareLimit) {
+                    throw WebDownloadException(WebDownloadException.Kind.LIMIT, e.message ?: "limit")
+                } catch (e: WebShareEnded) {
+                    throw WebDownloadException(WebDownloadException.Kind.ENDED, e.message ?: "ended")
                 } catch (e: InterruptedException) {
                     throw CancellationException("cancelled")
                 } catch (e: IOException) {

@@ -54,6 +54,12 @@ data class WebClient(
     val lastSeenMs: Long,
 )
 
+/** The choices offered in Settings for a session's time and download limits (0 = no limit). */
+object WebShareLimits {
+    val MINUTES = listOf(0, 5, 15, 30, 60, 180)
+    val DOWNLOADS = listOf(0, 1, 3, 5, 10, 25)
+}
+
 class WebShareConfig(
     /** Shown on the web page ("Aravind's Pixel wants to share 3 files"). */
     val senderName: String,
@@ -68,6 +74,12 @@ class WebShareConfig(
     val watchdogMs: Long = 5_000L,
     /** Only devices passing this check are served at all (default: this device and private networks). */
     val allowedRemote: (InetAddress) -> Boolean = ::isLocalNetworkAddress,
+    /** A PIN a device must type before it may ask to be let in; null = none. */
+    val pin: String? = null,
+    /** The session ends this long after it started (downloads already running may finish); 0 = no limit. */
+    val lifetimeMs: Long = 0L,
+    /** The session ends once this many files (a ZIP counts as one) were downloaded; 0 = no limit. */
+    val maxDownloads: Int = 0,
 )
 
 /** Loopback, link-local, RFC 1918 and IPv6 unique-local addresses. */
@@ -120,6 +132,22 @@ class WebShareServer(
     @Volatile
     private var lastActivityMs = System.currentTimeMillis()
 
+    /** When the time limit runs out (epoch ms), or 0 when there is none. Set when the server starts. */
+    @Volatile
+    var expiresAtMs: Long = 0L
+        private set
+
+    /** Downloads (per device and file) that were started / finished completely; they count against the limit. */
+    private val startedKeys = HashSet<String>()
+    private val completedKeys = HashSet<String>()
+    private val _downloads = MutableStateFlow(0)
+
+    /** How many files were downloaded completely so far. */
+    val downloads: StateFlow<Int> = _downloads.asStateFlow()
+
+    /** Wrong-PIN guesses per address; a few per minute are allowed. */
+    private val pinFailures = ConcurrentHashMap<String, FailureCounter>()
+
     private val _clients = MutableStateFlow<List<WebClient>>(emptyList())
     val clients: StateFlow<List<WebClient>> = _clients.asStateFlow()
 
@@ -155,6 +183,7 @@ class WebShareServer(
         }
         serverSocket = socket
         port = socket.localPort
+        expiresAtMs = if (config.lifetimeMs > 0) System.currentTimeMillis() + config.lifetimeMs else 0L
         Thread({ acceptLoop(socket) }, "share64-web-accept").apply { isDaemon = true }.start()
         Thread({ watchdog() }, "share64-web-watchdog").apply { isDaemon = true }.start()
         return port
@@ -254,13 +283,26 @@ class WebShareServer(
                 return
             }
             val idle = config.idleTimeoutMs
-            if (idle > 0 && System.currentTimeMillis() - lastActivityMs > idle && activeDownloads() == 0) {
-                val cb = onExpired
-                close()
-                cb?.invoke()
+            val idleOver = idle > 0 && System.currentTimeMillis() - lastActivityMs > idle
+            // Time is up or the download limit was reached: new requests are already refused,
+            // downloads that are running get to finish, then the session ends.
+            if ((idleOver || timeUp() || limitReached()) && activeDownloads() == 0) {
+                endSession()
                 return
             }
         }
+    }
+
+    private fun timeUp(): Boolean = expiresAtMs > 0 && System.currentTimeMillis() >= expiresAtMs
+
+    private fun limitReached(): Boolean = config.maxDownloads > 0 && _downloads.value >= config.maxDownloads
+
+    /** Ends the session by itself (idle, time limit or download limit): closes the server and tells the host. */
+    private fun endSession() {
+        if (closed) return
+        val cb = onExpired
+        close()
+        cb?.invoke()
     }
 
     private fun activeDownloads(): Int = synchronized(lock) { clientMap.values.sumOf { it.active.get() } }
@@ -303,6 +345,15 @@ class WebShareServer(
         val method = req.method
         if (method != "GET" && method != "HEAD" && method != "POST") {
             respondText(out, 405, "Method not allowed", listOf("Allow" to "GET, HEAD, POST"))
+            return
+        }
+        if (timeUp() && !(rest.isEmpty() || (rest.size == 1 && rest[0] == "index.html"))) {
+            // The time limit ran out: nothing new is served, only the page itself so it can say so.
+            if (rest.size == 1 && rest[0] == "access") {
+                respondJson(out, 200, """{"app":"share64","v":1,"sender":${jsonString(config.senderName)},"state":"ended"}""")
+            } else {
+                respondJson(out, 410, """{"error":"ended"}""")
+            }
             return
         }
         when {
@@ -354,11 +405,35 @@ class WebShareServer(
         }
     }
 
+    /** True when the request carries the id of a device that is already known (it passed the PIN back then). */
+    private fun knownClient(req: HttpRequest): Boolean {
+        val id = req.cookie(COOKIE) ?: req.query["c"] ?: return false
+        return synchronized(lock) { clientMap.containsKey(id) }
+    }
+
     private fun access(req: HttpRequest, ip: String, out: OutputStream) {
         val post = req.method == "POST"
         val label = if (post) sanitizeLabel(req.formField("label")) else "Browser"
-        val r = resolveClient(req, ip, create = post, label = label)
         val sender = jsonString(config.senderName)
+        val pin = config.pin
+        if (post && pin != null && !knownClient(req)) {
+            // A new device must prove it knows the PIN before it even shows up in the host's "Allow?" list.
+            val given = req.formField("pin").orEmpty().trim()
+            if (given.isEmpty()) {
+                respondJson(out, 200, """{"app":"share64","v":1,"sender":$sender,"state":"pin"}""")
+                return
+            }
+            if (pinFailures[ip]?.isBlocked(System.currentTimeMillis()) == true) {
+                respondText(out, 429, "Too many requests", listOf("Retry-After" to "60"))
+                return
+            }
+            if (!MessageDigest.isEqual(given.toByteArray(Charsets.UTF_8), pin.toByteArray(Charsets.UTF_8))) {
+                pinFailures.computeIfAbsent(ip) { FailureCounter(MAX_PIN_FAILURES_PER_MINUTE) }.add(System.currentTimeMillis())
+                respondJson(out, 200, """{"app":"share64","v":1,"sender":$sender,"state":"badpin"}""")
+                return
+            }
+        }
+        val r = resolveClient(req, ip, create = post, label = label)
         when (r) {
             is Resolved.Found -> {
                 if (post) publish() // a new device (or a returning one) just knocked
@@ -422,6 +497,7 @@ class WebShareServer(
             respondText(out, 404, "Not found")
             return
         }
+        if (!admitDownload("${c.id}:${file.id}", out)) return
         val size = file.size
         var status = 200
         var start = 0L
@@ -462,10 +538,13 @@ class WebShareServer(
             file.open(start).use { input -> copy(input, out, length, c) }
         }
         out.flush()
+        // Only a response that ran to the end of the file counts as a finished download (not a video seek).
+        if (size < 0 || start + length >= size) noteCompleted("${c.id}:${file.id}")
     }
 
     private fun zip(req: HttpRequest, socket: Socket, out: OutputStream) {
         val c = approvedClient(req, out) ?: return
+        if (!admitDownload("${c.id}:zip", out)) return
         val headers = listOf(
             "Content-Type" to "application/zip",
             "Content-Disposition" to contentDisposition("share64-files.zip", false),
@@ -494,6 +573,34 @@ class WebShareServer(
             chunked.finish()
         }
         out.flush()
+        noteCompleted("${c.id}:zip")
+    }
+
+    /**
+     * With a download limit, a device may start a file it started before (resume, seeking) but only as many
+     * different downloads in total as the limit allows. Sends the refusal and returns false when over it.
+     */
+    private fun admitDownload(key: String, out: OutputStream): Boolean {
+        if (config.maxDownloads <= 0) return true
+        val ok = synchronized(lock) {
+            when {
+                key in startedKeys -> true
+                startedKeys.size >= config.maxDownloads -> false
+                else -> { startedKeys += key; true }
+            }
+        }
+        if (!ok) respondJson(out, 403, """{"error":"limit"}""")
+        return ok
+    }
+
+    /** A download ran to its end: counts for the limit and may end the session. */
+    private fun noteCompleted(key: String) {
+        val n = synchronized(lock) {
+            completedKeys += key
+            completedKeys.size
+        }
+        _downloads.value = n
+        if (limitReached() && activeDownloads() == 0) endSession()
     }
 
     private inline fun withActive(c: MutableClient, socket: Socket, block: () -> Unit) {
@@ -562,7 +669,7 @@ class WebShareServer(
         return sb.toString()
     }
 
-    private class FailureCounter {
+    private class FailureCounter(private val maxPerMinute: Int = MAX_FAILURES_PER_MINUTE) {
         private var windowStart = 0L
         private var count = 0
         private var blockedUntil = 0L
@@ -573,7 +680,7 @@ class WebShareServer(
                 windowStart = now
                 count = 0
             }
-            if (++count > MAX_FAILURES_PER_MINUTE) blockedUntil = now + 60_000
+            if (++count > maxPerMinute) blockedUntil = now + 60_000
         }
 
         @Synchronized
@@ -603,6 +710,7 @@ class WebShareServer(
         private const val HEADER_TIMEOUT_MS = 15_000
         private const val PUBLISH_EVERY_MS = 250L
         private const val MAX_FAILURES_PER_MINUTE = 30
+        private const val MAX_PIN_FAILURES_PER_MINUTE = 5
 
         private val JSON_HEADERS = listOf(
             "Content-Type" to "application/json; charset=utf-8",

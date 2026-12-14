@@ -55,12 +55,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.share64.app.core.AppInfo
+import com.share64.app.core.SpaceCheck
 import com.share64.app.core.StorageAccess
 import com.share64.app.core.UpdateManager
 import com.share64.app.core.UpdateState
@@ -72,6 +74,7 @@ import com.share64.app.tv.TvUiState
 import com.share64.app.tv.TvViewModel
 import com.share64.network.DiscoveryStatus
 import com.share64.network.PeerTxt
+import com.share64.network.web.WebShareLimits
 import com.share64.network.web.ClientState
 import kotlinx.coroutines.delay
 
@@ -83,6 +86,9 @@ fun TvHomeScreen(vm: TvViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
     val settings by vm.settingsState.collectAsStateWithLifecycle()
     val pairedCount by vm.pairedCount.collectAsStateWithLifecycle()
+    val blockedCount by vm.blockedCount.collectAsStateWithLifecycle()
+    val shortage by vm.spaceShortage.collectAsStateWithLifecycle()
+    val debugLog by vm.debugLog.collectAsStateWithLifecycle()
     val notes by vm.notes.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var showSettings by remember { mutableStateOf(false) }
@@ -289,6 +295,7 @@ fun TvHomeScreen(vm: TvViewModel) {
 
     state.offer?.let { offer ->
         val acceptFocus = remember(offer.id) { FocusRequester() }
+        val declineFocus = remember(offer.id) { FocusRequester() }
         TvDialog(onDismiss = {}) { // must be answered with Accept or Decline
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                 CookieBadge(size = 72.dp, color = MaterialTheme.colorScheme.tertiary, lobes = 9, amplitude = 0.09f, spin = true) {
@@ -310,13 +317,28 @@ fun TvHomeScreen(vm: TvViewModel) {
                 style = MaterialTheme.typography.bodyLarge,
                 color = if (offer.trusted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                TvButton("Accept", onClick = { vm.accept(offer.id) }, primary = true, modifier = Modifier.focusRequester(acceptFocus))
-                TvButton("Decline", onClick = { vm.decline(offer.id) })
+            shortage?.let {
+                // The file will not fit: say so now, not after Accept was pressed and refused.
+                Text(
+                    SpaceCheck.describe(it),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.error,
+                )
             }
-            LaunchedEffect(offer.id) {
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                TvButton(
+                    "Accept",
+                    onClick = { vm.accept(offer.id) },
+                    primary = true,
+                    enabled = shortage == null,
+                    modifier = Modifier.focusRequester(acceptFocus),
+                )
+                TvButton("Decline", onClick = { vm.decline(offer.id) }, modifier = Modifier.focusRequester(declineFocus))
+                if (offer.senderId != null) TvButton("Block this device", onClick = { vm.blockSender(offer) })
+            }
+            LaunchedEffect(offer.id, shortage == null) {
                 delay(150)
-                runCatching { acceptFocus.requestFocus() }
+                runCatching { (if (shortage == null) acceptFocus else declineFocus).requestFocus() }
             }
         }
     }
@@ -434,6 +456,28 @@ fun TvHomeScreen(vm: TvViewModel) {
         }
     }
 
+    debugLog?.let { log ->
+        val lines = remember(log) { log.lines() }
+        val preview = remember(log) { lines.take(DEBUG_PREVIEW_LINES).joinToString("\n") }
+        TvDialog(onDismiss = { vm.closeDebugLog() }) {
+            Text("Debug log", style = MaterialTheme.typography.headlineMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                TvButton("Save to Downloads", onClick = { vm.saveDebugLog() }, primary = true)
+                TvButton("Close", onClick = { vm.closeDebugLog() })
+            }
+            Text(
+                "Saving puts a text file next to your received files. Send it from here to a phone with SHARE64 " +
+                    "to attach it to a bug report. It has no file names, device names or keys.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                preview + if (lines.size > DEBUG_PREVIEW_LINES) "\n\u2026 ${lines.size - DEBUG_PREVIEW_LINES} more lines in the saved file" else "",
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            )
+        }
+    }
+
     if (showSettings) {
         var name by remember(settings.deviceName) { mutableStateOf(settings.deviceName) }
         TvDialog(onDismiss = { showSettings = false }) {
@@ -494,6 +538,33 @@ fun TvHomeScreen(vm: TvViewModel) {
                     onClick = { vm.forgetAllPaired() },
                 )
             }
+            if (blockedCount > 0) {
+                TvButton(
+                    "Unblock $blockedCount device${if (blockedCount == 1) "" else "s"}",
+                    onClick = { vm.unblockAll() },
+                )
+            }
+            TvToggleRow(
+                title = "Sort files by type",
+                subtitle = "Photos go to Pictures, videos to Movies and music to Music (in SHARE64 folders).",
+                checked = settings.sortByType,
+                onChange = { vm.setSortByType(it) },
+            )
+            TvToggleRow(
+                title = "Ask for a PIN when sharing with anyone",
+                subtitle = "A new 4-digit PIN for every session, shown next to the QR code.",
+                checked = settings.webRequirePin,
+                onChange = { vm.setWebRequirePin(it) },
+            )
+            TvButton(
+                "Web share time limit: " + tvTimeLabel(settings.webTimeLimitMinutes),
+                onClick = { vm.setWebTimeLimit(tvNextChoice(WebShareLimits.MINUTES, settings.webTimeLimitMinutes)) },
+            )
+            TvButton(
+                "Web share download limit: " + tvDownloadsLabel(settings.webDownloadLimit),
+                onClick = { vm.setWebDownloadLimit(tvNextChoice(WebShareLimits.DOWNLOADS, settings.webDownloadLimit)) },
+            )
+            TvButton("Debug log", onClick = { vm.openDebugLog() })
             Text(
                 if (state.addresses.isEmpty()) "Not connected to a network"
                 else "Your address: " + state.addresses.joinToString(", ") { if (state.port > 0) "$it:${state.port}" else it },
@@ -635,3 +706,21 @@ private fun openFile(context: Context, uri: Uri): Boolean {
         false
     }
 }
+
+/** How many lines of the debug report the TV shows; the saved file has all of it. */
+private const val DEBUG_PREVIEW_LINES = 45
+
+/** The next value of [choices] after [current], wrapping around (a value that is not in the list starts over). */
+private fun tvNextChoice(choices: List<Int>, current: Int): Int {
+    val i = choices.indexOf(current)
+    return choices[(i + 1) % choices.size]
+}
+
+private fun tvTimeLabel(minutes: Int): String = when {
+    minutes <= 0 -> "none"
+    minutes < 60 -> "$minutes min"
+    minutes == 60 -> "1 hour"
+    else -> "${minutes / 60} hours"
+}
+
+private fun tvDownloadsLabel(count: Int): String = if (count <= 0) "none" else "$count file${if (count == 1) "" else "s"}"

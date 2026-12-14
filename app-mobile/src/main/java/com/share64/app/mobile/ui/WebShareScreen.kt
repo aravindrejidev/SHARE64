@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.share64.app.core.Formatting
+import com.share64.app.core.WebShareText
 import com.share64.app.mobile.MainViewModel
 import com.share64.app.mobile.WebShareUi
 import com.share64.network.web.ClientState
@@ -145,6 +146,7 @@ internal fun SessionPane(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                 )
             }
+            SessionLimits(web)
             if (web.urls.size > 1) {
                 Text("This phone is on more than one network. Pick the one your friend is on:", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -313,6 +315,52 @@ private fun ClientCard(
                     ExpressiveButton(onClick = { onApprove(c.id) }, modifier = Modifier.weight(1f)) { Text("Allow") }
                     ExpressiveButton(onClick = { onDeny(c.id) }, kind = ButtonKind.Tonal, modifier = Modifier.weight(1f)) { Text("Decline") }
                 }
+            }
+        }
+    }
+}
+
+/** The PIN, the time left and the download count of a protected or limited session. Nothing for a plain one. */
+@Composable
+private fun SessionLimits(web: WebShareUi) {
+    val pin = web.pin
+    if (pin == null && web.expiresAtMs <= 0L && web.downloadLimit <= 0) return
+    val scheme = MaterialTheme.colorScheme
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(web.expiresAtMs) {
+        while (web.expiresAtMs > 0L) {
+            now = System.currentTimeMillis()
+            delay(1000)
+        }
+    }
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = scheme.secondaryContainer,
+        contentColor = scheme.onSecondaryContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (pin != null) {
+                Text("PIN", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    WebShareText.spacedPin(pin),
+                    style = MaterialTheme.typography.displaySmall.copy(fontFamily = FontFamily.Monospace),
+                )
+                Text(
+                    "Tell it to the person you share with. It is asked before anyone can join.",
+                    style = MaterialTheme.typography.bodySmall,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            if (web.expiresAtMs > 0L) {
+                Text("Ends in ${WebShareText.countdown(web.expiresAtMs - now)}", style = MaterialTheme.typography.titleMedium)
+            }
+            if (web.downloadLimit > 0) {
+                Text(WebShareText.downloads(web.downloads, web.downloadLimit), style = MaterialTheme.typography.titleMedium)
             }
         }
     }

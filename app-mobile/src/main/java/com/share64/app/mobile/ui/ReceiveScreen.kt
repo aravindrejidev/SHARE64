@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.share64.app.core.ReceivedNote
+import com.share64.app.core.SpaceCheck
 import com.share64.app.core.TextNotes
 import com.share64.app.core.TransferItem
 import com.share64.app.mobile.IncomingOffer
@@ -58,14 +59,17 @@ fun ReceiveScreen(
 ) {
     val context = LocalContext.current
     val notes by vm.notes.collectAsStateWithLifecycle()
+    val shortages by vm.spaceShortages.collectAsStateWithLifecycle()
     val incoming: List<TransferItem> = state.transfers.filter { !it.isSend && it.state != TransferState.OFFERED }
     LazyVerticalGrid(
         columns = GridCells.Fixed(1),
-        modifier = Modifier.fillMaxSize(),
+        // The status bar's height is padding of the list itself (not of its content), so what scrolls up is
+        // cut off below the clock instead of running underneath it.
+        modifier = Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()),
         contentPadding = PaddingValues(
             start = 16.dp,
             end = 16.dp,
-            top = padding.calculateTopPadding() + 4.dp,
+            top = 4.dp,
             bottom = padding.calculateBottomPadding() + 16.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -110,6 +114,8 @@ fun ReceiveScreen(
                     modifier = Modifier.animateItem(),
                     onAccept = { vm.accept(offer.id) },
                     onDecline = { vm.decline(offer.id) },
+                    onBlock = { vm.blockSender(offer) },
+                    shortage = shortages[offer.id],
                 )
             }
         }
@@ -247,6 +253,8 @@ private fun OfferCard(
     index: Int,
     onAccept: () -> Unit,
     onDecline: () -> Unit,
+    onBlock: () -> Unit,
+    shortage: SpaceCheck.Shortage?,
     modifier: Modifier = Modifier,
 ) {
     val p = cardPalette(index)
@@ -278,9 +286,22 @@ private fun OfferCard(
                     )
                 }
             }
+            if (shortage != null) {
+                // The file will not fit: say so now, not after Accept was pressed and refused.
+                Text(
+                    text = SpaceCheck.describe(shortage),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 ExpressiveButton(onClick = onDecline, kind = ButtonKind.Tonal, modifier = Modifier.weight(1f)) { Text("Decline") }
-                ExpressiveButton(onClick = onAccept, modifier = Modifier.weight(1f)) { Text("Accept") }
+                ExpressiveButton(onClick = onAccept, enabled = shortage == null, modifier = Modifier.weight(1f)) { Text("Accept") }
+            }
+            if (offer.senderId != null) {
+                ExpressiveButton(onClick = onBlock, kind = ButtonKind.Text, modifier = Modifier.fillMaxWidth()) {
+                    Text("Block this device")
+                }
             }
         }
     }

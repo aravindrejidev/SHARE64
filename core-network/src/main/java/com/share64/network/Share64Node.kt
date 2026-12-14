@@ -49,6 +49,8 @@ class Share64Node(
     val identity: DeviceIdentity = DeviceIdentity(context),
     /** The devices this one trusts (see [PairedDevices]). */
     val paired: PairedDevices = PairedDevices.get(context),
+    /** The devices that may not send anything here (see [BlockedDevices]). */
+    val blocked: BlockedDevices = BlockedDevices.get(context),
 ) : AutoCloseable {
     // A failure in a background observer must never take the whole app down.
     private val scope = CoroutineScope(
@@ -93,6 +95,8 @@ class Share64Node(
     @Synchronized
     fun start(): Int {
         check(!closed.get()) { "Share64Node is closed" }
+        // Blocked devices must be refused from the very first connection, before the monitors start.
+        engine.setBlocked(blocked.devices.value.map { it.id })
         val port = try {
             engine.startReceiver(saveDir, preferredPort)
         } catch (_: IOException) {
@@ -112,6 +116,8 @@ class Share64Node(
     private fun startMonitors(): List<Job> = listOf(
         // The engine decides who gets in without asking: keep its list of paired devices current.
         scope.launch { paired.devices.collect { list -> engine.setTrusted(list.map { it.id }) } },
+        // Blocked devices are refused by the engine before anything is shown.
+        scope.launch { blocked.devices.collect { list -> engine.setBlocked(list.map { it.id }) } },
         // Someone scanned our code and proved it: remember them, and show a fresh code to the next person.
         scope.launch {
             engine.paired.collect { p ->
@@ -305,6 +311,20 @@ class Share64Node(
     // Closed-safe: the UI may still hold this node for a moment after the service shut it down.
     fun accept(transferId: Long) = engine.accept(transferId)
     fun decline(transferId: Long) = engine.decline(transferId)
+
+    /**
+     * Declines the offer and blocks (and unpairs) the device that sent it, so nothing more from it ever
+     * reaches the person. Returns the blocked device, or null when the sender is not known (the offer is
+     * still declined).
+     */
+    fun blockSenderOf(transferId: Long): BlockedDevice? {
+        val offer = transfers.value[transferId]
+        engine.decline(transferId)
+        val id = offer?.peerId?.takeIf { it.isNotEmpty() } ?: return null
+        blocked.add(id, offer.peerName.orEmpty())
+        paired.remove(id)
+        return blocked.devices.value.firstOrNull { it.id == id }
+    }
     fun cancel(transferId: Long) = engine.cancel(transferId)
     fun dismiss(transferId: Long) = engine.dismiss(transferId)
 

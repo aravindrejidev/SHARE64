@@ -69,11 +69,13 @@ fun AboutScreen(onBack: () -> Unit) {
 
     Scaffold { padding ->
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            // The status bar's height is padding of the list itself (not of its content), so what scrolls up is
+            // cut off below the clock instead of running underneath it.
+            modifier = Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
-                top = padding.calculateTopPadding() + 4.dp,
+                top = 4.dp,
                 bottom = padding.calculateBottomPadding() + 40.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(3.dp),

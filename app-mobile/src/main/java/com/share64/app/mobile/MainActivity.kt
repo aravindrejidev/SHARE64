@@ -62,6 +62,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         ShareRuntime.setUiVisible(true)
+        vm.syncSharingSetting() // the Quick Settings tile may have changed it
         ShareService.start(this) // Android 12+: allowed because the Activity is visible
         UpdateManager.checkOnLaunch()
         UpdateManager.onForeground() // continues an update after the person allowed installs in Settings
@@ -77,13 +78,14 @@ class MainActivity : ComponentActivity() {
         when (intent?.action) {
             Intent.ACTION_SEND -> {
                 val stream = streamExtra(intent)
-                if (stream != null) vm.onSharedUris(listOf(stream))
+                val shortcut = intent.getStringExtra(Intent.EXTRA_SHORTCUT_ID) // set when a recent device was picked in the share sheet
+                if (stream != null) vm.onSharedUris(listOf(stream), shortcut)
                 // a link or text from a browser or notes app has no file, only the text itself
-                else intent.getStringExtra(Intent.EXTRA_TEXT)?.let { vm.onSharedText(it) }
+                else intent.getStringExtra(Intent.EXTRA_TEXT)?.let { vm.onSharedText(it, shortcut) }
             }
             Intent.ACTION_SEND_MULTIPLE -> {
                 val uris = streamListExtra(intent)
-                if (uris.isNotEmpty()) vm.onSharedUris(uris)
+                if (uris.isNotEmpty()) vm.onSharedUris(uris, intent.getStringExtra(Intent.EXTRA_SHORTCUT_ID))
             }
             // "Open in SHARE64" on a web-share page: share64://w?u=<link>. Never downloads by itself:
             // the app shows what is offered and waits for the person to tap Download.

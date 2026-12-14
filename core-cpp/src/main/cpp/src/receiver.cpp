@@ -446,11 +446,14 @@ Err Receiver::serve(Session& s, ServeState& st) {
     conn.secure_with(std::move(channel));
   }
   Err e = Err::Ok;
-  const bool pairing_proved = peer.proof_ok;
+  // A blocked device gets nothing: it cannot pair, it is not reported to the host app, and its offer is
+  // refused below before anyone is asked (not even with auto-accept on).
+  const bool blocked = sec_->is_blocked(peer.id_hex);
+  const bool pairing_proved = peer.proof_ok && !blocked;
   if (pairing_proved) sec_->add_trusted(peer.id_hex);  // they scanned our code: this connection counts as trusted
-  const bool trusted = sec_->is_trusted(peer.id_hex);
+  const bool trusted = !blocked && sec_->is_trusted(peer.id_hex);
 
-  {
+  if (!blocked) {
     // Tell the host app who is knocking, so it can add (and reverse-probe) devices it has not met:
     // a phone that just scanned our QR code becomes visible to us without a second scan.
     const std::string ip = net::peer_ipv4(fd);
@@ -474,6 +477,8 @@ Err Receiver::serve(Session& s, ServeState& st) {
   if (e != Err::Ok) return bail(e);
   proto::Offer off;
   if (!proto::decode_offer(cbuf, h.length, off)) return bail(Err::Protocol);
+  // Answered like a "Decline", so the sender learns nothing about being blocked.
+  if (blocked) return reject(Err::Rejected, "declined by receiver");
 
   std::string name;
   if (!sanitize_name(off.name, name)) return reject(Err::BadName, "invalid file name");

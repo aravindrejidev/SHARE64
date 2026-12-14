@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.share64.app.core.SpaceCheck
 import com.share64.app.core.TransferItem
 import com.share64.app.mobile.IncomingOffer
 import com.share64.app.mobile.MainUiState
@@ -514,7 +515,13 @@ fun TransferCard(
 // ---------------------------------------------------------------------------------------------
 
 @Composable
-fun OfferDialog(offer: IncomingOffer, onAccept: () -> Unit, onDecline: () -> Unit) {
+fun OfferDialog(
+    offer: IncomingOffer,
+    onAccept: () -> Unit,
+    onDecline: () -> Unit,
+    onBlock: (() -> Unit)? = null,
+    shortage: SpaceCheck.Shortage? = null,
+) {
     val scheme = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = {}, // must be answered explicitly
@@ -539,9 +546,20 @@ fun OfferDialog(offer: IncomingOffer, onAccept: () -> Unit, onDecline: () -> Uni
                     color = if (offer.trusted) scheme.primary else scheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
+                if (shortage != null) {
+                    Text(
+                        SpaceCheck.describe(shortage),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = scheme.error,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+                if (onBlock != null && offer.senderId != null) {
+                    ExpressiveButton(onClick = onBlock, kind = ButtonKind.Text) { Text("Block this device") }
+                }
             }
         },
-        confirmButton = { ExpressiveButton(onClick = onAccept) { Text("Accept") } },
+        confirmButton = { ExpressiveButton(onClick = onAccept, enabled = shortage == null) { Text("Accept") } },
         dismissButton = { ExpressiveButton(onClick = onDecline, kind = ButtonKind.Tonal) { Text("Decline") } },
     )
 }

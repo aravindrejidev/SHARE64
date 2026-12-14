@@ -16,6 +16,8 @@ import com.share64.app.core.OutgoingFiles
 import com.share64.app.core.PortRules
 import com.share64.app.core.SavedFile
 import com.share64.app.core.ShareRuntime
+import com.share64.app.core.SpaceCheck
+import com.share64.app.core.WebShareOptions
 import com.share64.app.core.ShareService
 import com.share64.app.core.ThemeMode
 import com.share64.app.core.ReceivedNote
@@ -29,6 +31,8 @@ import com.share64.app.core.WebFileInfo
 import com.share64.app.core.WebShareHost
 import com.share64.core.TransferSnapshot
 import com.share64.core.TransferState
+import com.share64.network.BlockedDevice
+import com.share64.network.BlockedDevices
 import com.share64.network.ConnectInfo
 import com.share64.network.DeviceIdentity
 import com.share64.network.DiscoveryStatus
@@ -51,6 +55,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -58,12 +65,26 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/** How long a Direct Share waits for the chosen device to be found. */
+private const val DIRECT_SHARE_WAIT_MS = 8_000L
+
 /** [trusted]: the sender is one of our paired devices (its identity was verified when it was paired). */
-data class IncomingOffer(val id: Long, val fileName: String, val sender: String, val size: String, val trusted: Boolean = false)
+data class IncomingOffer(
+    val id: Long,
+    val fileName: String,
+    val sender: String,
+    val size: String,
+    val trusted: Boolean = false,
+    /** The size in bytes, to check it against the free space while the offer is still on screen. */
+    val sizeBytes: Long = 0L,
+    /** The id of the sender's identity key, for "Block this device"; null when unknown. */
+    val senderId: String? = null,
+)
 
 data class MainUiState(
     val ready: Boolean = false,
@@ -97,6 +118,14 @@ data class WebShareUi(
     val totalBytes: Long,
     val clients: List<WebClient>,
     val autoAllow: Boolean,
+    /** The PIN people must type (shown next to the QR code), or null when the session has none. */
+    val pin: String? = null,
+    /** When the time limit ends the session (epoch ms); 0 = no limit. */
+    val expiresAtMs: Long = 0L,
+    /** Files that may be downloaded in total; 0 = no limit. */
+    val downloadLimit: Int = 0,
+    /** Files downloaded completely so far. */
+    val downloads: Int = 0,
 )
 
 /** Receiving a "share with anyone" session inside the app (after scanning its QR code). */
@@ -104,6 +133,8 @@ sealed interface WebDownloadUi {
     data object Idle : WebDownloadUi
     data class Connecting(val host: String) : WebDownloadUi
     data class Waiting(val sender: String) : WebDownloadUi
+    /** The share is protected: the person must type its PIN ([wrong]: the last one was not right). */
+    data class NeedsPin(val host: String, val wrong: Boolean = false) : WebDownloadUi
     data class Ready(val sender: String, val files: List<WebFileInfo>) : WebDownloadUi
     data class Downloading(val sender: String, val files: List<WebFileInfo>, val index: Int, val doneBytes: Long, val totalBytes: Long) : WebDownloadUi
     data class Done(val sender: String, val saved: List<SavedFile>) : WebDownloadUi
@@ -134,6 +165,14 @@ data class SettingsState(
     val amoled: Boolean,
     /** Look for a new release whenever the app opens. */
     val autoUpdateCheck: Boolean,
+    /** Put received photos, videos and music into Pictures, Movies and Music. */
+    val sortByType: Boolean = false,
+    /** "Share with anyone": ask for a PIN. */
+    val webRequirePin: Boolean = false,
+    /** "Share with anyone": minutes until the session ends by itself; 0 = no limit. */
+    val webTimeLimitMinutes: Int = 0,
+    /** "Share with anyone": files that may be downloaded in total; 0 = no limit. */
+    val webDownloadLimit: Int = 0,
 )
 
 private data class NodeSnapshot(
@@ -153,9 +192,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val settings = AppSettings(app)
     private val identity = DeviceIdentity(app)
     private val paired = PairedDevices.get(app)
+    private val blocked = BlockedDevices.get(app)
 
     /** The devices this one is paired with (Settings lists them, with a way to forget each). */
     val pairedDevices: StateFlow<List<PairedDevice>> = paired.devices
+
+    /** Devices that may not send anything here; they are listed in Settings, where each can be unblocked. */
+    val blockedDevices: StateFlow<List<BlockedDevice>> = blocked.devices
 
     private val _settings = MutableStateFlow(readSettings())
     val settingsState: StateFlow<SettingsState> = _settings.asStateFlow()
@@ -194,7 +237,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val waiting = ordered.filter { it.state == TransferState.OFFERED }
             .map {
                 val shown = if (TextNotes.isNote(it.name)) "a text message" else it.name
-                IncomingOffer(it.id, shown, it.peerName ?: "another device", Formatting.bytes(it.totalBytes), it.trusted)
+                IncomingOffer(it.id, shown, it.peerName ?: "another device", Formatting.bytes(it.totalBytes), it.trusted, it.totalBytes, it.peerId)
             }
         val offer = waiting.firstOrNull()
         MainUiState(
@@ -217,6 +260,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MainUiState(deviceName = identity.displayName))
 
+    /**
+     * The waiting offers (by id) that will not fit in the free space, re-checked every couple of seconds so
+     * the card is back to normal once some space is freed. Empty while nothing is waiting.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val spaceShortages: StateFlow<Map<Long, SpaceCheck.Shortage>> = state
+        .map { s -> s.offers.map { SpaceCheck.Offer(it.id, it.sizeBytes) } }
+        .distinctUntilChanged()
+        .flatMapLatest { offers ->
+            if (offers.isEmpty()) flowOf(emptyMap<Long, SpaceCheck.Shortage>()) else SpaceCheck.watch(appContext, offers)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
     // ---------------------------------------------------------------- sending
 
     /** Call right before launching the file picker from a device card. */
@@ -232,10 +288,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Files shared into the app from another app's share sheet. */
-    fun onSharedUris(uris: List<Uri>) {
+    /**
+     * Files shared into the app from another app's share sheet. [shortcutId] is set when the person picked
+     * one of the recent devices right in the share sheet (Direct Share): the files then go straight to it.
+     */
+    fun onSharedUris(uris: List<Uri>, shortcutId: String? = null) {
         targetPeer = null
-        onFilesPicked(uris)
+        val key = DirectShare.keyOf(shortcutId)
+        if (key == null) {
+            onFilesPicked(uris)
+            return
+        }
+        if (uris.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) { sendToRecent(key, uris.map { OutgoingFiles.describe(appContext, it) }) }
+    }
+
+    /**
+     * Direct Share: waits a few seconds for the device to show up (the app may just have started), then sends.
+     * If it is not nearby, the files wait on the Send screen so nothing is lost.
+     */
+    private suspend fun sendToRecent(key: String, files: List<OutgoingFile>) {
+        val peer = withTimeoutOrNull(DIRECT_SHARE_WAIT_MS) {
+            state.map { s -> s.peers.firstOrNull { it.identityId == key && it.reachable } }.first { it != null }
+        }
+        if (peer != null) {
+            sendTo(peer, files)
+            return
+        }
+        pending.value = (pending.value + files).distinctBy { it.uri.toString() }
+        _messages.send("That device isn't nearby right now. Pick it on the Send screen once it shows up.")
     }
 
     fun sendPendingTo(peer: PeerDevice) {
@@ -262,6 +343,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         var started = 0
         for (f in files) if (OutgoingFiles.send(appContext, node, peer, f) != 0L) started++
+        if (started > 0 && peer.identityId.isNotEmpty()) DirectShare.remember(appContext, peer.identityId, peer.displayName)
         _messages.send(
             when {
                 started == 0 -> "Couldn't open the selected file${if (files.size == 1) "" else "s"}"
@@ -276,6 +358,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun accept(id: Long) { ShareRuntime.node.value?.accept(id) }
     fun decline(id: Long) { ShareRuntime.node.value?.decline(id) }
+
+    /** Declines this offer and never shows an offer from the same device again (undo in Settings). */
+    fun blockSender(offer: IncomingOffer) {
+        val device = ShareRuntime.node.value?.blockSenderOf(offer.id)
+        postMessage(if (device != null) "Blocked ${device.name}" else "Declined")
+    }
+
+    fun unblock(id: String) { blocked.remove(id) }
     fun cancel(id: Long) { ShareRuntime.node.value?.cancel(id) }
     fun dismiss(id: Long) { ShareRuntime.node.value?.dismiss(id) }
 
@@ -365,8 +455,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (s == null) {
             flowOf(null)
         } else {
-            combine(s.server.clients, s.server.autoAllow, addressesFlow) { clients, auto, addresses ->
-                WebShareUi(addresses.map { s.server.url(it) }, s.sender, s.files, s.totalBytes, clients, auto)
+            combine(s.server.clients, s.server.autoAllow, addressesFlow, s.server.downloads) { clients, auto, addresses, downloads ->
+                WebShareUi(
+                    addresses.map { s.server.url(it) }, s.sender, s.files, s.totalBytes, clients, auto,
+                    pin = s.pin, expiresAtMs = s.expiresAtMs, downloadLimit = s.downloadLimit, downloads = downloads,
+                )
             }
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
@@ -391,7 +484,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             )
             return
         }
-        if (WebShareHost.start(appContext, files, identity.displayName, settings.webAutoAllow) == null) {
+        if (WebShareHost.start(appContext, files, identity.displayName, settings.webAutoAllow, WebShareOptions.from(settings)) == null) {
             _messages.send("Couldn't start web sharing")
         }
     }
@@ -448,19 +541,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return true
     }
 
-    private fun startWebSession(link: WebShareLink) {
+    private fun startWebSession(link: WebShareLink, pin: String? = null) {
         webLink = link
         setWeb(WebDownloadUi.Connecting(link.host))
-        val downloader = WebDownloads.create(appContext, link, identity.displayName, settings.downloadTreeUri)
+        val downloader = WebDownloads.create(appContext, link, identity.displayName, settings.downloadTreeUri, settings.sortByType)
         webDownloader = downloader
         webJob = viewModelScope.launch {
             try {
-                val manifest = downloader.connect { sender -> setWeb(WebDownloadUi.Waiting(sender)) }
+                val manifest = downloader.connect(pin) { sender -> setWeb(WebDownloadUi.Waiting(sender)) }
                 setWeb(WebDownloadUi.Ready(manifest.sender, manifest.files))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: WebDownloadException) {
-                setWeb(webFailure(e))
+                when (e.kind) {
+                    WebDownloadException.Kind.PIN_REQUIRED -> setWeb(WebDownloadUi.NeedsPin(link.host))
+                    WebDownloadException.Kind.BAD_PIN -> setWeb(WebDownloadUi.NeedsPin(link.host, wrong = true))
+                    else -> setWeb(webFailure(e))
+                }
             } catch (e: Exception) {
                 setWeb(WebDownloadUi.Failed("Something went wrong", e.message.orEmpty()))
             }
@@ -494,6 +591,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** The person typed the PIN of a protected share: connect again with it. */
+    fun submitWebPin(pin: String) {
+        val link = webLink ?: return closeWeb()
+        val clean = pin.trim()
+        if (clean.isEmpty()) return
+        webDownloader?.cancel()
+        webJob?.cancel()
+        startWebSession(link, clean)
+    }
+
     /** Cancel, or close the result: back to normal. A partly downloaded file is kept and resumes next time. */
     fun closeWeb() {
         webDownloader?.cancel()
@@ -520,6 +627,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         WebDownloadException.Kind.REVOKED -> WebDownloadUi.Failed("Access was removed", "The sender stopped allowing this device or ended the share.")
         WebDownloadException.Kind.DISK -> WebDownloadUi.Failed("Not enough space", "Free up some storage and try again; the part already downloaded is kept.")
         WebDownloadException.Kind.FAILED -> WebDownloadUi.Failed("Download failed", e.message.orEmpty().ifBlank { "Check the connection and try again." })
+        WebDownloadException.Kind.PIN_REQUIRED, WebDownloadException.Kind.BAD_PIN ->
+            WebDownloadUi.Failed("PIN needed", "This share is protected. Open the link again and type the PIN shown on the sender's screen.")
+        WebDownloadException.Kind.ENDED -> WebDownloadUi.Failed("This share has ended", "Its time limit or download limit was reached. Ask the sender to share again.")
+        WebDownloadException.Kind.LIMIT -> WebDownloadUi.Failed("Download limit reached", "The sender allowed only a few downloads and they are used up. Files that were already saved are kept.")
+        WebDownloadException.Kind.TOO_MANY_TRIES -> WebDownloadUi.Failed("Too many wrong PINs", "Wait a minute and try again.")
     }
 
     override fun onCleared() {
@@ -535,6 +647,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * receives keep their partial data and resume when the file is sent again. On: everything
      * starts again from scratch.
      */
+    /** The Quick Settings tile may have switched sharing while the app was in the background. */
+    fun syncSharingSetting() {
+        val on = settings.sharingEnabled
+        if (sharing.value != on) sharing.value = on
+    }
+
     fun setSharingEnabled(enabled: Boolean) {
         if (settings.sharingEnabled == enabled && sharing.value == enabled) return
         settings.sharingEnabled = enabled
@@ -604,6 +722,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _settings.value = readSettings()
     }
 
+    fun setSortByType(enabled: Boolean) {
+        settings.sortByType = enabled
+        _settings.value = readSettings()
+    }
+
+    fun setWebRequirePin(enabled: Boolean) {
+        settings.webRequirePin = enabled
+        _settings.value = readSettings()
+    }
+
+    fun setWebTimeLimit(minutes: Int) {
+        settings.webTimeLimitMinutes = minutes
+        _settings.value = readSettings()
+    }
+
+    fun setWebDownloadLimit(count: Int) {
+        settings.webDownloadLimit = count
+        _settings.value = readSettings()
+    }
+
     fun setAutoAccept(enabled: Boolean) {
         settings.autoAccept = enabled
         _settings.value = readSettings()
@@ -642,11 +780,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun dismissNote(id: Long) = ShareRuntime.dismissNote(id)
 
     /** A typed or shared text or link joins the selection on the Send screen, like a file. */
-    fun addNote(text: String) {
+    fun addNote(text: String, directKey: String? = null) {
         viewModelScope.launch(Dispatchers.IO) {
             val note = OutgoingFiles.fromText(appContext, text)
             if (note == null) {
                 _messages.send(if (text.isBlank()) "Nothing to send" else "That text is too long (the limit is 64 KB)")
+            } else if (directKey != null) {
+                sendToRecent(directKey, listOf(note))
             } else {
                 pending.value = pending.value + note
             }
@@ -654,9 +794,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Text shared into SHARE64 from another app's share sheet (a link from the browser, say). */
-    fun onSharedText(text: String) {
+    fun onSharedText(text: String, shortcutId: String? = null) {
         targetPeer = null
-        addNote(text)
+        addNote(text, DirectShare.keyOf(shortcutId))
     }
 
     /**
@@ -738,6 +878,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             dynamicColor = settings.dynamicColor,
             amoled = settings.amoled,
             autoUpdateCheck = settings.autoUpdateCheck,
+            sortByType = settings.sortByType,
+            webRequirePin = settings.webRequirePin,
+            webTimeLimitMinutes = settings.webTimeLimitMinutes,
+            webDownloadLimit = settings.webDownloadLimit,
         )
     }
 }

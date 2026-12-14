@@ -1,6 +1,7 @@
 package com.share64.app.core
 
 import android.content.Context
+import com.share64.network.web.WebShareLimits
 
 /** User preferences shared by the phone and TV apps. */
 class AppSettings(context: Context) {
@@ -23,6 +24,29 @@ class AppSettings(context: Context) {
     var webAutoAllow: Boolean
         get() = prefs.getBoolean(KEY_WEB_AUTO, false)
         set(value) { prefs.edit().putBoolean(KEY_WEB_AUTO, value).apply() }
+
+    /**
+     * Put received photos in Pictures/SHARE64, videos in Movies/SHARE64 and music in Music/SHARE64 instead
+     * of everything in one folder. Off by default.
+     */
+    var sortByType: Boolean
+        get() = prefs.getBoolean(KEY_SORT_BY_TYPE, false)
+        set(value) { prefs.edit().putBoolean(KEY_SORT_BY_TYPE, value).apply() }
+
+    /** "Share with anyone": ask for a random 4-digit PIN before a browser or SHARE64 device may see the files. */
+    var webRequirePin: Boolean
+        get() = prefs.getBoolean(KEY_WEB_PIN, false)
+        set(value) { prefs.edit().putBoolean(KEY_WEB_PIN, value).apply() }
+
+    /** "Share with anyone": the session ends by itself after this many minutes. 0 = no limit. */
+    var webTimeLimitMinutes: Int
+        get() = prefs.getInt(KEY_WEB_MINUTES, 0).takeIf { it in WebShareLimits.MINUTES } ?: 0
+        set(value) { prefs.edit().putInt(KEY_WEB_MINUTES, if (value in WebShareLimits.MINUTES) value else 0).apply() }
+
+    /** "Share with anyone": the session ends once this many files were downloaded. 0 = no limit. */
+    var webDownloadLimit: Int
+        get() = prefs.getInt(KEY_WEB_DOWNLOADS, 0).takeIf { it in WebShareLimits.DOWNLOADS } ?: 0
+        set(value) { prefs.edit().putInt(KEY_WEB_DOWNLOADS, if (value in WebShareLimits.DOWNLOADS) value else 0).apply() }
 
     /** Accept every incoming file without asking. Off by default. */
     var autoAccept: Boolean
@@ -81,6 +105,10 @@ class AppSettings(context: Context) {
         const val KEY_BACKGROUND = "receive_in_background"
         const val KEY_SHARING = "sharing_enabled"
         const val KEY_WEB_AUTO = "web_auto_allow"
+        const val KEY_SORT_BY_TYPE = "sort_by_type"
+        const val KEY_WEB_PIN = "web_require_pin"
+        const val KEY_WEB_MINUTES = "web_time_limit_min"
+        const val KEY_WEB_DOWNLOADS = "web_download_limit"
         const val KEY_AUTO_ACCEPT = "auto_accept"
         const val KEY_AUTO_ACCEPT_TRUSTED = "auto_accept_trusted"
         const val KEY_PORT = "port"

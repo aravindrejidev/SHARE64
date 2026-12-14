@@ -200,10 +200,13 @@ fun HomeScreen(
     // On the Receive tab the offers are cards with Accept and Decline; elsewhere a dialog asks.
     if (tab != MainTab.Receive) {
         state.offer?.let { offer ->
+            val shortages by vm.spaceShortages.collectAsStateWithLifecycle()
             OfferDialog(
                 offer = offer,
                 onAccept = { vm.accept(offer.id) },
                 onDecline = { vm.decline(offer.id) },
+                onBlock = { vm.blockSender(offer) },
+                shortage = shortages[offer.id],
             )
         }
     }

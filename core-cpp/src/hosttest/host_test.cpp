@@ -1052,6 +1052,49 @@ static void test_garbage_and_truncated_handshakes() {
   CHECK(r.ss.wait(EventKind::Completed, 8000), "receiver must keep working after garbage");
 }
 
+static void test_blocked_device_is_refused() {
+  std::printf("[block] a blocked device is refused with no prompt (even with auto-accept on); unblocking lets it in again\n");
+  Sink rs, ss;
+  Engine rx(test_cfg("receiver", true), &rs);  // auto-accept: only the block can stop a sender
+  Engine tx(test_cfg("sender", true), &ss);
+  uint16_t port = 0;
+  CHECK(rx.start_receiver(make_dir(), 0, &port) == Err::Ok, "start");
+  rx.set_blocked({tx.device_id()});
+  const std::string src = make_dir() + "/blocked.bin";
+  make_file(src, 100 * 1024, 3);
+  const uint64_t id = tx.send_file("127.0.0.1", port, src, "blocked.bin", rx.device_id());
+  CHECK(id != 0, "send");
+  Event fe;
+  CHECK(ss.wait(EventKind::Failed, 8000, &fe), "a blocked sender must fail");
+  CHECK(fe.err == Err::Rejected, "expected Rejected, got %s", err_name(fe.err));
+  CHECK(ss.count(EventKind::Retrying) == 0, "a refusal must not be retried");
+  CHECK(rs.count(EventKind::IncomingOffer) == 0 && rs.count(EventKind::Started) == 0 && rs.count(EventKind::Completed) == 0,
+        "nothing may reach the app");
+  CHECK(rs.count(EventKind::PeerSeen) == 0, "a blocked device is not reported as seen");
+
+  // somebody else is still welcome
+  Sink ss2;
+  Engine other(test_cfg("other", true), &ss2);
+  const uint64_t id2 = other.send_file("127.0.0.1", port, src, "fine.bin", rx.device_id());
+  CHECK(id2 != 0, "send other");
+  CHECK(ss2.wait(EventKind::Completed, 10000), "an unblocked device must still be able to send");
+
+  // unblock: the first device may send again
+  rx.set_blocked({});
+  const std::string src2 = make_dir() + "/again.bin";
+  make_file(src2, 80 * 1024, 4);
+  Sink ss3;
+  Engine again(test_cfg("sender", true), &ss3);
+  rx.set_blocked({again.device_id()});
+  const uint64_t id3 = again.send_file("127.0.0.1", port, src2, "again.bin", rx.device_id());
+  CHECK(id3 != 0, "send3");
+  CHECK(ss3.wait(EventKind::Failed, 8000), "the newly blocked device is refused");
+  rx.set_blocked({});
+  const uint64_t id4 = again.send_file("127.0.0.1", port, src2, "again2.bin", rx.device_id());
+  CHECK(id4 != 0, "send4");
+  CHECK(ss3.wait(EventKind::Completed, 10000), "after unblocking, the device can send");
+}
+
 int main() {
   test_sha();
   test_basic_sizes();
@@ -1074,6 +1117,7 @@ int main() {
   test_sender_pins_receiver_identity();
   test_v1_peer_is_told_to_update();
   test_garbage_and_truncated_handshakes();
+  test_blocked_device_is_refused();
   std::printf(g_fail ? "\n%d CHECK(S) FAILED\n" : "\nALL PASSED\n", g_fail);
   return g_fail ? 1 : 0;
 }

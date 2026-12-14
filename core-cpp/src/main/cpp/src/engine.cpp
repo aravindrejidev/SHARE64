@@ -64,6 +64,7 @@ void Engine::stop_receiver() { rx_->stop(); }
 std::string Engine::device_id() const { return sec_->device_id(); }
 
 void Engine::set_trusted(const std::vector<std::string>& ids) { sec_->set_trusted(ids); }
+void Engine::set_blocked(const std::vector<std::string>& ids) { sec_->set_blocked(ids); }
 
 void Engine::set_pairing_secret(const std::string& secret) { sec_->set_pairing_secret(secret); }
 
