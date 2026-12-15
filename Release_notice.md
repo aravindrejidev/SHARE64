@@ -32,6 +32,10 @@
 **TV**
 - Settings has a **Debug log** now: read it on the TV or save it as a text file next to your received files, then send it to a phone with SHARE64.
 
+**New update pop-up**
+- The update sheet has a new look: a header with an *Update available* chip and a close button, the app card with the version change, three facts (processor, size, source), the changelog, and **GitHub** and **Download Update** buttons pinned at the bottom. The cards slide in one by one.
+- Fixed: after scrolling to the end of the sheet, pulling further no longer makes it shake. Release notes are now part of the one scrolling area instead of a second scroll inside it.
+
 **Also**
 - The text at the top of the phone screens no longer slides under the clock and status icons when you scroll.
 - Declining an offer now removes its card right away.
