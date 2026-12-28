@@ -59,6 +59,52 @@ bool sanitize_name(const std::string& in, std::string& out) {
   return !out.empty();
 }
 
+constexpr size_t kMaxRelDirBytes = 1024;
+constexpr size_t kMaxRelDirDepth = 24;
+constexpr uint32_t kMaxGroupFiles = 1000000;
+
+// A folder's inner path ("2024/trip"), checked part by part. Returns false for anything that could leave the
+// folder or is not a plain relative path: "..", ".", empty parts, a leading or trailing "/", a backslash,
+// control characters or an absurd depth. The result has every part cleaned like a file name. Empty is fine
+// (the top level of the folder).
+bool sanitize_rel_dir(const std::string& in, std::string& out) {
+  out.clear();
+  if (in.empty()) return true;
+  if (in.size() > kMaxRelDirBytes) return false;
+  for (unsigned char c : in) {
+    if (c < 0x20 || c == 0x7f || c == '\\') return false;
+  }
+  size_t depth = 0;
+  size_t pos = 0;
+  while (true) {
+    const size_t cut = in.find('/', pos);
+    const std::string part = in.substr(pos, cut == std::string::npos ? std::string::npos : cut - pos);
+    std::string clean;
+    if (part.empty() || !sanitize_name(part, clean)) return false;  // empty, ".", "..", "..." ...
+    if (++depth > kMaxRelDirDepth) return false;
+    if (!out.empty()) out.push_back('/');
+    out += clean;
+    if (cut == std::string::npos) break;
+    pos = cut + 1;
+  }
+  return true;
+}
+
+// "id US files US bytes US name US rel_dir" with US = 0x1f, which cleaned names can never contain.
+std::string encode_group(const proto::Offer& o, const std::string& name, const std::string& rel_dir) {
+  const char us = '\x1f';
+  std::string s = std::to_string(o.group_id);
+  s.push_back(us);
+  s += std::to_string(o.group_files);
+  s.push_back(us);
+  s += std::to_string(o.group_bytes);
+  s.push_back(us);
+  s += name;
+  s.push_back(us);
+  s += rel_dir;
+  return s;
+}
+
 std::string unique_path(const std::string& dir, const std::string& name) {
   std::string p = dir + "/" + name;
   if (::access(p.c_str(), F_OK) != 0) return p;
@@ -482,6 +528,14 @@ Err Receiver::serve(Session& s, ServeState& st) {
 
   std::string name;
   if (!sanitize_name(off.name, name)) return reject(Err::BadName, "invalid file name");
+  std::string group_enc;  // set when the file belongs to a folder
+  if (off.group_id != 0) {
+    std::string group_name, rel_dir;
+    if (!sanitize_name(off.group_name, group_name)) return reject(Err::BadName, "invalid folder name");
+    if (!sanitize_rel_dir(off.rel_dir, rel_dir)) return reject(Err::BadName, "invalid folder path");
+    if (off.group_files == 0 || off.group_files > kMaxGroupFiles) return reject(Err::Protocol, "bad folder size");
+    group_enc = encode_group(off, group_name, rel_dir);
+  }
   if (off.chunk < kMinChunkSize || off.chunk > kMaxChunkSize) return reject(Err::Protocol, "bad chunk size");
   const uint64_t chunk = off.chunk;
   const uint64_t total = (off.size + chunk - 1) / chunk;
@@ -518,6 +572,7 @@ Err Receiver::serve(Session& s, ServeState& st) {
     ev.message = peer.device;
     ev.peer_id = peer.id_hex;
     ev.trusted = trusted;
+    ev.group = group_enc;
     emit(ev);
     const int64_t until = now_ms() + cfg_.offer_timeout_ms;
     std::unique_lock<std::mutex> lk(s.dm);
@@ -541,10 +596,12 @@ Err Receiver::serve(Session& s, ServeState& st) {
     proto::Accept a;
     a.id = off.id;
     a.resume = 0;
+    a.caps = kCapFolders;
     if ((e = proto::send_accept(conn, a, ab)) != Err::Ok) return bail(e);
     proto::send_done(conn, root, ab);
     Event ev = make_event(EventKind::Completed, off.id, Direction::Receive, fp, 0);
     ev.message = to_hex(root, kHashLen);
+    ev.group = group_enc;
     emit(ev);
     return Err::Ok;
   }
@@ -557,6 +614,7 @@ Err Receiver::serve(Session& s, ServeState& st) {
   proto::Accept acc;
   acc.id = off.id;
   acc.resume = base;
+  acc.caps = kCapFolders;
   if ((e = proto::send_accept(conn, acc, ab)) != Err::Ok) return bail(e);
 
   uint8_t root[kHashLen];
@@ -575,6 +633,7 @@ Err Receiver::serve(Session& s, ServeState& st) {
     Event ev = make_event(EventKind::Completed, off.id, Direction::Receive, final_path, off.size);
     ev.done = ev.verified = off.size;
     ev.message = to_hex(root, kHashLen);
+    ev.group = group_enc;
     emit(ev);
     proto::send_done(conn, root, ab);  // best effort: if it is lost, a re-offer is answered from the meta
     return Err::Ok;
@@ -593,6 +652,7 @@ Err Receiver::serve(Session& s, ServeState& st) {
     ev.message = peer.device;  // who is sending, even when the transfer was accepted automatically
     ev.peer_id = peer.id_hex;
     ev.trusted = trusted;
+    ev.group = group_enc;
     emit(ev);
   }
 

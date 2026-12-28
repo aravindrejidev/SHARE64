@@ -84,6 +84,19 @@ struct Config {
   std::string identity_private;
 };
 
+// A file that belongs to a folder being sent. The sender makes one transfer per file and tags each with the
+// same group, so the receiver can ask the person once and show one card. Empty (id 0) for a single file.
+struct GroupInfo {
+  uint64_t id = 0;         // random, the same for every file of one folder send
+  uint32_t files = 0;      // how many files the whole folder has
+  uint64_t bytes = 0;      // how many bytes the whole folder has
+  std::string name;        // the folder's own name ("Photos")
+  std::string rel_dir;     // this file's folder inside it ("2024/trip"), empty for the top level
+};
+
+// Capability bits a receiver announces in its Accept.
+constexpr uint32_t kCapFolders = 1u;
+
 struct Event {
   EventKind kind = EventKind::Progress;
   uint64_t transfer_id = 0;
@@ -100,6 +113,9 @@ struct Event {
   // with it. Empty / false when unknown.
   std::string peer_id;
   bool trusted = false;
+  // Receiver events that start a transfer (offer, started, completed): the folder this file belongs to,
+  // already checked and cleaned, as "id US files US bytes US name US rel_dir" (US = 0x1f). Empty for a single file.
+  std::string group;
 };
 
 // Called from native worker threads. Must be thread-safe and must not block.

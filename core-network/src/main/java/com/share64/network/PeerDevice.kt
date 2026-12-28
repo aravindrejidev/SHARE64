@@ -34,7 +34,18 @@ data class PeerDevice(
      * A peer with a [id] that is itself a key id (found by DNS-SD or a QR code) needs no separate value.
      */
     val deviceId: String = "",
+    /** What the device announced it can do (PeerTxt.CAP_*), or [CAPS_UNKNOWN] when it was not found by discovery. */
+    val caps: Int = CAPS_UNKNOWN,
 ) {
+    /**
+     * False only when the device is known to be an older SHARE64 that cannot keep a folder's structure. A device
+     * added by address is not known: sending finds out, and stops with a clear message.
+     */
+    val supportsFolders: Boolean get() = caps == CAPS_UNKNOWN || (caps and PeerTxt.CAP_FOLDERS) != 0
+
     /** What a send must check the other device against: its verified key id, or the peer id when that is one. */
     val identityId: String get() = deviceId.ifEmpty { id }
 }
+
+/** [PeerDevice.caps] of a device that was not found by discovery (added by address or QR code). */
+const val CAPS_UNKNOWN = -1

@@ -33,6 +33,43 @@ enum class ErrorCode(val code: Int) {
     }
 }
 
+/**
+ * The folder a file belongs to. One folder send is many transfers (one per file) that share [id]; [files] and
+ * [bytes] describe the whole folder, [name] is the folder's own name and [relDir] the file's place inside it
+ * ("2024/trip", empty for the top level). Anything that arrives from the network has already been cleaned by the
+ * engine, but whoever builds a path from it must check it again with [isSafeRelDir].
+ */
+data class GroupInfo(val id: Long, val files: Int, val bytes: Long, val name: String, val relDir: String = "") {
+    companion object {
+        private const val US = '\u001f'
+
+        /** Parses the engine's "id US files US bytes US name US relDir"; null for an empty or malformed value. */
+        fun parse(s: String?): GroupInfo? {
+            if (s.isNullOrEmpty()) return null
+            val parts = s.split(US, limit = 5)
+            if (parts.size != 5) return null
+            val id = parts[0].toLongOrNull() ?: return null
+            val files = parts[1].toIntOrNull() ?: return null
+            val bytes = parts[2].toLongOrNull() ?: return null
+            if (id == 0L || files <= 0 || bytes < 0 || parts[3].isEmpty()) return null
+            if (!isSafeName(parts[3]) || !isSafeRelDir(parts[4])) return null
+            return GroupInfo(id, files, bytes, parts[3], parts[4])
+        }
+
+        /** One path part: not empty, not "." or "..", no separators, no control characters. */
+        fun isSafeName(part: String): Boolean =
+            part.isNotEmpty() && part != "." && part != ".." && part.none { it == '/' || it == '\\' || it.isISOControl() }
+
+        /** A folder-relative path: empty, or parts joined by "/" that are all safe, with a sane length and depth. */
+        fun isSafeRelDir(path: String): Boolean {
+            if (path.isEmpty()) return true
+            if (path.length > 1024) return false
+            val parts = path.split('/')
+            return parts.size <= 24 && parts.all { isSafeName(it) }
+        }
+    }
+}
+
 /** Raw event from the native engine. Best-effort stream: use [TransferEngine.transfers] for UI state. */
 data class TransferEvent(
     val kind: EventKind,
@@ -54,6 +91,8 @@ data class TransferEvent(
     val peerId: String = "",
     /** Receiver events: the other device is one of our paired devices. */
     val trusted: Boolean = false,
+    /** Receiver events that start a transfer: the folder the file belongs to, if any. */
+    val group: GroupInfo? = null,
 )
 
 enum class TransferState {
@@ -82,6 +121,8 @@ data class TransferSnapshot(
     val peerId: String? = null,
     /** Incoming offer: the sender is one of our paired devices. */
     val trusted: Boolean = false,
+    /** The folder this file belongs to (both directions), or null for a single file. */
+    val group: GroupInfo? = null,
 ) {
     val fraction: Float
         get() = if (totalBytes <= 0L) 0f else (doneBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)

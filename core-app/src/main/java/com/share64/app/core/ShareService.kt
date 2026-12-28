@@ -12,6 +12,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import com.share64.core.Direction
+import com.share64.core.GroupInfo
 import com.share64.core.TransferSnapshot
 import com.share64.core.TransferState
 import com.share64.network.DiscoveryStatus
@@ -27,6 +28,8 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -55,6 +58,17 @@ class ShareService : Service() {
     private val offerShown = ConcurrentHashMap.newKeySet<Long>()
     private val exported = ConcurrentHashMap.newKeySet<Long>()
 
+    /** Folders whose offer already got a notification (one per folder, not one per file). Key: "peer/folder id". */
+    private val folderNotified = ConcurrentHashMap.newKeySet<String>()
+
+    /** Files saved so far per received folder, to tell the person once when the whole folder is there. */
+    private val folderSaved = ConcurrentHashMap<String, AtomicInteger>()
+
+    /** A big folder finishes many files at once: saving them one after another, three at a time, keeps the phone responsive. */
+    private val exportGate = Semaphore(3)
+
+    private fun folderKey(s: TransferSnapshot): String? = s.group?.let { "${s.peerId}/${it.id}" }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -79,9 +93,18 @@ class ShareService : Service() {
         if (action != ACTION_STOP) generation.incrementAndGet()
         when (action) {
             ACTION_STOP -> { shutdown(); return START_NOT_STICKY }
-            ACTION_ACCEPT -> intent.transferId()?.let { node?.accept(it); notifier.cancel(ShareNotifications.offerId(it)) }
-            ACTION_DECLINE -> intent.transferId()?.let { node?.decline(it); notifier.cancel(ShareNotifications.offerId(it)) }
-            ACTION_BLOCK -> intent.transferId()?.let { node?.blockSenderOf(it); notifier.cancel(ShareNotifications.offerId(it)) }
+            ACTION_ACCEPT -> intent.transferId()?.let { id ->
+                node?.let { n -> if (n.transfers.value[id]?.group != null) n.acceptFolder(id) else n.accept(id) }
+                notifier.cancel(ShareNotifications.offerId(id))
+            }
+            ACTION_DECLINE -> intent.transferId()?.let { id ->
+                node?.let { n -> if (n.transfers.value[id]?.group != null) n.declineFolder(id) else n.decline(id) }
+                notifier.cancel(ShareNotifications.offerId(id))
+            }
+            ACTION_BLOCK -> intent.transferId()?.let { id ->
+                node?.let { n -> if (n.transfers.value[id]?.group != null) n.blockFolderSender(id) else n.blockSenderOf(id) }
+                notifier.cancel(ShareNotifications.offerId(id))
+            }
             ACTION_RESTART -> {
                 if (!settings.sharingEnabled) { shutdown(); return START_NOT_STICKY }
                 restartNode()
@@ -197,6 +220,8 @@ class ShareService : Service() {
         locks.set(false)
         runCatching { n?.close() }
         offerShown.clear()
+        folderNotified.clear()
+        folderSaved.clear()
         interruptedAt.clear()
     }
 
@@ -227,6 +252,7 @@ class ShareService : Service() {
 
     private fun isBusy(all: Collection<TransferSnapshot>): Boolean {
         if (ShareRuntime.webBusy.value || WebShareHost.busy.value) return true
+        if (FolderSender.running.value.isNotEmpty()) return true // a folder is still being handed to the engine
         val now = System.currentTimeMillis()
         return all.any {
             when (it.state) {
@@ -248,7 +274,7 @@ class ShareService : Service() {
             if (s.state == TransferState.INTERRUPTED) interruptedAt.putIfAbsent(s.id, System.currentTimeMillis())
             else interruptedAt.remove(s.id)
             if (s.state == TransferState.OFFERED) {
-                if (!visible && offerShown.add(s.id)) postOffer(s)
+                if (!visible) notifyOffer(s)
             } else if (offerShown.remove(s.id)) {
                 notifier.cancel(ShareNotifications.offerId(s.id))
             }
@@ -263,14 +289,27 @@ class ShareService : Service() {
         stopIfIdle(map.values)
     }
 
+    /** One notification per offer, and one per folder (not one for each of its files). */
+    private fun notifyOffer(s: TransferSnapshot) {
+        val key = folderKey(s)
+        val first = if (key == null) offerShown.add(s.id) else folderNotified.add(key) && offerShown.add(s.id)
+        if (first) postOffer(s)
+    }
+
     private fun postOffer(s: TransferSnapshot) {
         // Say right away when the file will not fit, instead of refusing it after the person pressed Accept.
-        val lack = SpaceCheck.shortageOf(applicationContext, s.id, s.totalBytes)
+        val g = s.group
+        val lack = if (g != null) SpaceCheck.shortageOf(applicationContext, s.id, g.bytes, g.files)
+        else SpaceCheck.shortageOf(applicationContext, s.id, s.totalBytes)
         notifier.notify(
             ShareNotifications.offerId(s.id),
             notifier.offer(
-                s.id, s.name, s.peerName ?: "another device", Formatting.bytes(s.totalBytes),
+                s.id,
+                g?.name ?: s.name,
+                s.peerName ?: "another device",
+                Formatting.bytes(g?.bytes ?: s.totalBytes),
                 lowSpaceText = lack?.let { SpaceCheck.describe(it) },
+                files = g?.files ?: 0,
             ),
         )
     }
@@ -290,15 +329,32 @@ class ShareService : Service() {
     private fun exportReceived(s: TransferSnapshot) {
         scope.launch(Dispatchers.IO) {
             val path = s.savedPath ?: return@launch
-            val result = FileExporter.export(applicationContext, File(path), s.name, settings.downloadTreeUri, settings.sortByType)
-            // If exporting is impossible (Android 9-, folder permission lost, storage full) the file
-            // simply stays in app storage and we say so.
-            val location = result?.location ?: "app storage (Android/data/$packageName/files/Received)"
-            ShareRuntime.markReceived(s.id, result?.uri, location)
-            notifier.notify(
-                ShareNotifications.doneId(s.id),
-                notifier.received(s.name, result?.uri, FileExporter.mimeFor(s.name), location),
-            )
+            val g = s.group
+            exportGate.withPermit {
+                // A file of a folder keeps its place inside the folder; the folder gets one name for all its files.
+                val subDir = if (g != null && GroupInfo.isSafeName(g.name) && GroupInfo.isSafeRelDir(g.relDir)) {
+                    FolderSaving.subDir(FolderSaving.targetName(applicationContext, s.peerId.orEmpty(), g, settings.downloadTreeUri), g.relDir)
+                } else null
+                val result = FileExporter.export(applicationContext, File(path), s.name, settings.downloadTreeUri, settings.sortByType, subDir)
+                // If exporting is impossible (Android 9-, folder permission lost, storage full) the file
+                // simply stays in app storage and we say so.
+                val location = result?.location ?: "app storage (Android/data/$packageName/files/Received)"
+                ShareRuntime.markReceived(s.id, result?.uri, location)
+                if (g == null) {
+                    notifier.notify(
+                        ShareNotifications.doneId(s.id),
+                        notifier.received(s.name, result?.uri, FileExporter.mimeFor(s.name), location),
+                    )
+                } else {
+                    // One message when the whole folder is there, not one per file.
+                    val saved = folderSaved.getOrPut(folderKey(s)!!) { AtomicInteger() }.incrementAndGet()
+                    if (saved == g.files) {
+                        // the file's own place is ".../Photos/2024"; the person wants to hear ".../Photos"
+                        val where = if (g.relDir.isNotEmpty() && location.endsWith("/" + g.relDir)) location.removeSuffix("/" + g.relDir) else location
+                        notifier.notify(ShareNotifications.doneId(g.id), notifier.folderReceived(g.name, g.files, where))
+                    }
+                }
+            }
         }
     }
 
@@ -310,7 +366,7 @@ class ShareService : Service() {
                 if (offerShown.remove(it.id)) notifier.cancel(ShareNotifications.offerId(it.id))
             }
         } else {
-            map.values.filter { it.state == TransferState.OFFERED }.forEach { if (offerShown.add(it.id)) postOffer(it) }
+            map.values.filter { it.state == TransferState.OFFERED }.forEach { notifyOffer(it) }
             stopIfIdle(map.values)
         }
     }

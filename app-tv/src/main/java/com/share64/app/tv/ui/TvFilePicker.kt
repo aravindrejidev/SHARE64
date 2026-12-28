@@ -62,6 +62,8 @@ fun TvFilePicker(
     confirmLabel: (count: Int) -> String,
     onConfirm: (List<File>) -> Unit,
     onClose: () -> Unit,
+    /** Set when a whole folder may be sent: the button "Send this folder" then hands over the open folder. */
+    onConfirmFolder: ((File) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
@@ -270,6 +272,11 @@ fun TvFilePicker(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     TvButton("Clear ticks", onClick = { selected = emptyList() }, modifier = Modifier.fillMaxWidth())
+                    dir?.let { open ->
+                        if (onConfirmFolder != null) {
+                            TvButton("Send this folder", onClick = { onConfirmFolder(open) }, modifier = Modifier.fillMaxWidth())
+                        }
+                    }
                     TvButton("Cancel", onClick = onClose, modifier = Modifier.fillMaxWidth())
                     Text(
                         "OK opens a folder or ticks a file. Back goes up. Press Right to reach these buttons.",

@@ -4,6 +4,10 @@ import android.content.Context
 import android.os.ParcelFileDescriptor
 import android.util.Base64
 import android.util.Log
+import com.share64.core.GroupInfo
+import com.share64.core.Direction
+import com.share64.core.TransferSnapshot
+import com.share64.core.TransferState
 import com.share64.core.TransferEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -118,6 +122,8 @@ class Share64Node(
         scope.launch { paired.devices.collect { list -> engine.setTrusted(list.map { it.id }) } },
         // Blocked devices are refused by the engine before anything is shown.
         scope.launch { blocked.devices.collect { list -> engine.setBlocked(list.map { it.id }) } },
+        // Files of a folder the person already answered for are accepted / refused without asking again.
+        scope.launch { engine.transfers.collect { reactToFolderOffers(it) } },
         // Someone scanned our code and proved it: remember them, and show a fresh code to the next person.
         scope.launch {
             engine.paired.collect { p ->
@@ -272,12 +278,12 @@ class Share64Node(
     }
 
     /** Peer ids are stable, so an interrupted transfer resumes even after the peer's IP changed. */
-    fun send(peer: PeerDevice, file: File, displayName: String = file.name): Long =
-        engine.sendFile(peer.host, peer.port, file, peerKey = peer.identityId, displayName = displayName)
+    fun send(peer: PeerDevice, file: File, displayName: String = file.name, group: GroupInfo? = null): Long =
+        engine.sendFile(peer.host, peer.port, file, peerKey = peer.identityId, displayName = displayName, group = group)
 
-    /** For content:// sources; the engine takes ownership of [descriptor]. */
-    fun send(peer: PeerDevice, descriptor: ParcelFileDescriptor, displayName: String): Long =
-        engine.sendDescriptor(peer.host, peer.port, descriptor, displayName, peerKey = peer.identityId)
+    /** For content:// sources; the engine takes ownership of [descriptor]. [group]: the file is part of a folder. */
+    fun send(peer: PeerDevice, descriptor: ParcelFileDescriptor, displayName: String, group: GroupInfo? = null): Long =
+        engine.sendDescriptor(peer.host, peer.port, descriptor, displayName, peerKey = peer.identityId, group = group)
 
     /** Fallback when mDNS is blocked (AP isolation, some routers): verifies a typed address by handshake. */
     suspend fun connectManually(input: String): Result<PeerDevice> = withContext(Dispatchers.IO) {
@@ -311,6 +317,75 @@ class Share64Node(
     // Closed-safe: the UI may still hold this node for a moment after the service shut it down.
     fun accept(transferId: Long) = engine.accept(transferId)
     fun decline(transferId: Long) = engine.decline(transferId)
+
+    // ---------------------------------------------------------------- folders
+
+    private val groupGate = GroupGate()
+    private val groupAnswered = HashSet<Long>()
+
+    /** Answers the offered files whose folder was already answered. Called for every change of [transfers]. */
+    private fun reactToFolderOffers(map: Map<Long, TransferSnapshot>) {
+        val todo = ArrayList<Pair<Long, Boolean>>()
+        synchronized(groupAnswered) {
+            groupAnswered.retainAll(map.keys)
+            for (t in map.values) {
+                if (t.state != TransferState.OFFERED || t.direction != Direction.RECEIVE || t.group == null) continue
+                if (t.id in groupAnswered) continue
+                when (groupGate.react(t)) {
+                    GroupGate.Reaction.ACCEPT -> { groupAnswered += t.id; todo += t.id to true }
+                    GroupGate.Reaction.DECLINE -> { groupAnswered += t.id; todo += t.id to false }
+                    GroupGate.Reaction.ASK -> Unit
+                }
+            }
+        }
+        for ((id, yes) in todo) if (yes) engine.accept(id) else engine.decline(id)
+    }
+
+    /** "Accept" on a folder: this offer and every later file of the same folder from the same device. */
+    fun acceptFolder(transferId: Long) {
+        val offer = transfers.value[transferId] ?: return
+        if (!groupGate.accept(offer)) { engine.accept(transferId); return }
+        reactToFolderOffers(transfers.value)
+    }
+
+    /** "Decline" on a folder. */
+    fun declineFolder(transferId: Long) {
+        val offer = transfers.value[transferId] ?: return
+        if (!groupGate.decline(offer)) { engine.decline(transferId); return }
+        reactToFolderOffers(transfers.value)
+    }
+
+    /** "Block this device" on a folder: its files are refused and the device is blocked like [blockSenderOf]. */
+    fun blockFolderSender(transferId: Long): BlockedDevice? {
+        val offer = transfers.value[transferId]
+        if (offer != null) groupGate.decline(offer)
+        val device = blockSenderOf(transferId)
+        reactToFolderOffers(transfers.value)
+        return device
+    }
+
+    /**
+     * Stops a folder, in either direction: running files are cancelled, waiting offers refused, and the files
+     * that would still come from the same device are refused.
+     */
+    fun cancelFolder(groupId: Long, direction: Direction) {
+        val members = transfers.value.values.filter { it.group?.id == groupId && it.direction == direction }
+        for (t in members) {
+            if (direction == Direction.RECEIVE) groupGate.decline(t)
+            when (t.state) {
+                TransferState.OFFERED -> engine.decline(t.id)
+                TransferState.ACTIVE, TransferState.RETRYING, TransferState.INTERRUPTED -> engine.cancel(t.id)
+                else -> Unit
+            }
+        }
+    }
+
+    /** Removes the finished files of a folder from [transfers]. */
+    fun dismissFolder(groupId: Long, direction: Direction) {
+        for (t in transfers.value.values) {
+            if (t.group?.id == groupId && t.direction == direction && t.state.isTerminal) engine.dismiss(t.id)
+        }
+    }
 
     /**
      * Declines the offer and blocks (and unpairs) the device that sent it, so nothing more from it ever

@@ -459,7 +459,11 @@ fun TransferCard(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 CookieBadge(size = 54.dp, color = accent, lobes = 7, amplitude = 0.09f, spin = showProgress) {
                     Icon(
-                        imageVector = if (item.isSend) ShareIcons.ArrowUp else ShareIcons.ArrowDown,
+                        imageVector = when {
+                            item.groupId != 0L -> ShareIcons.Folder
+                            item.isSend -> ShareIcons.ArrowUp
+                            else -> ShareIcons.ArrowDown
+                        },
                         contentDescription = if (item.isSend) "Sending" else "Receiving",
                         tint = onAccent,
                         modifier = Modifier.size(26.dp),
@@ -536,7 +540,8 @@ fun OfferDialog(
         text = {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "${offer.sender} wants to send you “${offer.fileName}” (${offer.size}).",
+                    if (offer.files > 0) "${offer.sender} wants to send you the folder “${offer.fileName}” (${offer.files} files, ${offer.size})."
+                    else "${offer.sender} wants to send you “${offer.fileName}” (${offer.size}).",
                     style = MaterialTheme.typography.bodyLarge,
                     textAlign = TextAlign.Center,
                 )

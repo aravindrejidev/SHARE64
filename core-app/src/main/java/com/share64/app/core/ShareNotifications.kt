@@ -68,16 +68,25 @@ internal class ShareNotifications(private val context: Context) {
      * An incoming offer. [lowSpaceText] (not null when the file will not fit) replaces the Accept button with
      * a warning: accepting would only be refused a moment later.
      */
-    fun offer(transferId: Long, fileName: String, sender: String, sizeText: String, lowSpaceText: String? = null): Notification {
+    fun offer(
+        transferId: Long,
+        fileName: String,
+        sender: String,
+        sizeText: String,
+        lowSpaceText: String? = null,
+        /** Not 0: the offer is a folder named [fileName] with this many files. */
+        files: Int = 0,
+    ): Notification {
+        val what = if (files > 0) "$fileName · $files files" else fileName
         val b = builder(CH_OFFERS)
             .setSmallIcon(R.drawable.ic_stat_logo)
-            .setContentTitle("Incoming file from $sender")
-            .setContentText(lowSpaceText ?: "$fileName · $sizeText")
+            .setContentTitle(if (files > 0) "Incoming folder from $sender" else "Incoming file from $sender")
+            .setContentText(lowSpaceText ?: "$what · $sizeText")
             .setContentIntent(openApp())
             .setCategory(Notification.CATEGORY_MESSAGE)
             .setAutoCancel(true)
         if (lowSpaceText != null) {
-            b.setStyle(Notification.BigTextStyle().bigText("$fileName · $sizeText\n$lowSpaceText"))
+            b.setStyle(Notification.BigTextStyle().bigText("$what · $sizeText\n$lowSpaceText"))
         } else {
             b.addAction(action("Accept", serviceAction(ShareService.ACTION_ACCEPT, transferId, notificationId(transferId, 1))))
         }
@@ -103,6 +112,16 @@ internal class ShareNotifications(private val context: Context) {
         }
         return b.build()
     }
+
+    /** A whole folder arrived. */
+    fun folderReceived(name: String, files: Int, location: String): Notification =
+        builder(CH_DONE)
+            .setSmallIcon(R.drawable.ic_stat_logo)
+            .setContentTitle("Received folder $name")
+            .setContentText("$files files · Saved to $location")
+            .setContentIntent(openApp())
+            .setAutoCancel(true)
+            .build()
 
     /** A text or link arrived; tapping opens the app, where it can be copied or opened. */
     fun note(sender: String, preview: String): Notification =

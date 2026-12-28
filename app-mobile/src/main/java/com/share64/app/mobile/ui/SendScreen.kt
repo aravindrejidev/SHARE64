@@ -54,9 +54,60 @@ import com.share64.app.core.TextNotes
 import com.share64.app.core.TransferItem
 import com.share64.app.mobile.MainUiState
 import com.share64.app.mobile.MainViewModel
+import com.share64.app.mobile.PendingFolder
 import com.share64.app.mobile.WebShareUi
 import com.share64.network.DiscoveryStatus
 import com.share64.network.PeerDevice
+
+/**
+ * "Send a whole folder": picks a folder, or shows the one that waits for a device (it keeps its folders on the
+ * other device). Tap a device afterwards to send it.
+ */
+@Composable
+internal fun FolderCard(folder: PendingFolder?, onSelect: () -> Unit, onClear: () -> Unit, modifier: Modifier = Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    val has = folder != null
+    val container = if (has) scheme.tertiaryContainer else scheme.surfaceContainerHigh
+    val onContainer = if (has) scheme.onTertiaryContainer else scheme.onSurface
+    BouncyCard(
+        onClick = null,
+        modifier = modifier.fillMaxWidth(),
+        color = container,
+        contentColor = onContainer,
+        restRadius = 32.dp,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Icon(ShareIcons.Folder, contentDescription = null, modifier = Modifier.size(30.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = folder?.name ?: "Send a whole folder",
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = if (folder != null) {
+                        "${folder.files} files \u00B7 ${Formatting.bytes(folder.bytes)}" +
+                            if (folder.skipped > 0) " \u00B7 ${folder.skipped} skipped" else ""
+                    } else {
+                        "Its folders stay as they are on the other device"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = onContainer.copy(alpha = 0.78f),
+                )
+            }
+            if (has) {
+                ExpressiveButton(onClick = onClear, kind = ButtonKind.Text) { Text("Clear") }
+            } else {
+                ExpressiveButton(onClick = onSelect, kind = ButtonKind.Tonal) { Text("Choose") }
+            }
+        }
+    }
+}
 
 /**
  * The Send tab: the files you picked, then the devices around you. Tap a device to send the files
@@ -70,13 +121,14 @@ fun SendScreen(
     padding: PaddingValues,
     onOpenSettings: () -> Unit,
     onSelectFiles: () -> Unit,
+    onSelectFolder: () -> Unit,
     onSendTo: (PeerDevice) -> Unit,
     onOpenQr: () -> Unit,
     onOpenWebShare: () -> Unit,
     onTurnOnSharing: () -> Unit,
 ) {
     val context = LocalContext.current
-    val hasFiles = state.pendingFiles.isNotEmpty()
+    val hasFiles = state.pendingFiles.isNotEmpty() || state.pendingFolder != null
     var showText by remember { mutableStateOf(false) }
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = 160.dp),
@@ -110,6 +162,10 @@ fun SendScreen(
                 onRemove = vm::removePending,
                 onAddText = { showText = true },
             )
+        }
+
+        item(key = "folder", span = { GridItemSpan(maxLineSpan) }) {
+            FolderCard(folder = state.pendingFolder, onSelect = onSelectFolder, onClear = vm::clearPendingFolder)
         }
 
         web?.let { session ->

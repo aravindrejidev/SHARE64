@@ -60,6 +60,10 @@ fun HomeScreen(
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         vm.onFilesPicked(uris)
     }
+    // The system folder picker: a whole folder is sent with its structure (see FolderSender).
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        vm.onFolderPicked(uri)
+    }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     LaunchedEffect(Unit) {
@@ -83,8 +87,13 @@ fun HomeScreen(
         picker.launch(arrayOf("*/*"))
     }
 
+    fun selectFolder() {
+        vm.chooseTarget(null)
+        folderPicker.launch(null)
+    }
+
     fun sendTo(peer: PeerDevice) {
-        if (state.pendingFiles.isNotEmpty()) {
+        if (state.pendingFiles.isNotEmpty() || state.pendingFolder != null) {
             vm.sendPendingTo(peer)
         } else {
             // Nothing picked yet: choose the files now and send them straight to this device.
@@ -125,6 +134,7 @@ fun HomeScreen(
                     padding = padding,
                     onOpenSettings = onOpenSettings,
                     onSelectFiles = { selectFiles() },
+                    onSelectFolder = { selectFolder() },
                     onSendTo = { sendTo(it) },
                     onOpenQr = {
                         qrMode = if (web != null) 1 else 0

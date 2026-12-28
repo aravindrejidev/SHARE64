@@ -331,7 +331,11 @@ fun TvTransferRow(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 CookieBadge(size = 56.dp, color = accent, lobes = 7, amplitude = 0.09f, spin = showProgress) {
                     Icon(
-                        imageVector = if (item.isSend) TvIcons.ArrowUp else TvIcons.ArrowDown,
+                        imageVector = when {
+                            item.groupId != 0L -> TvIcons.Folder
+                            item.isSend -> TvIcons.ArrowUp
+                            else -> TvIcons.ArrowDown
+                        },
                         contentDescription = if (item.isSend) "Sending" else "Receiving",
                         tint = onAccent,
                         modifier = Modifier.size(26.dp),

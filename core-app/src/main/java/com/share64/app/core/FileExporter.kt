@@ -7,6 +7,7 @@ import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
+import com.share64.core.GroupInfo
 import java.io.File
 import java.io.IOException
 
@@ -45,24 +46,65 @@ object FileExporter {
      * Pictures, Movies and Music folders inside the chosen folder); everything else stays where it always went.
      * Any problem with a sorted location falls back to the normal one, a file is never lost for it.
      */
-    fun export(context: Context, source: File, displayName: String, treeUri: String?, sortByType: Boolean = false): Exported? {
+    fun export(
+        context: Context,
+        source: File,
+        displayName: String,
+        treeUri: String?,
+        sortByType: Boolean = false,
+        /** A folder-relative place for the file ("Photos/2024"): the file of a received folder. Wins over [sortByType]. */
+        subDir: String? = null,
+    ): Exported? {
         if (!source.isFile) return null
-        val kind = if (sortByType) kindOf(displayName) else Kind.OTHER
+        // Checked again here, whatever came before: a path from the network is never trusted.
+        val inner = subDir?.takeIf { it.isNotEmpty() && GroupInfo.isSafeRelDir(it) }
+        val kind = if (sortByType && inner == null) kindOf(displayName) else Kind.OTHER
         if (!treeUri.isNullOrEmpty()) {
             val tree = Uri.parse(treeUri)
             if (DownloadLocations.isUsable(context, tree)) {
-                exportToTree(context, source, displayName, tree, kind.folder)?.let { return it }
+                exportToTree(context, source, displayName, tree, inner ?: kind.folder)?.let { return it }
             }
         }
         if (kind != Kind.OTHER) exportToMedia(context, source, displayName, kind)?.let { return it }
-        return exportToDownloads(context, source, displayName)
+        return exportToDownloads(context, source, displayName, inner)
+    }
+
+    /** True when the download location already has a folder called [name] (so a new folder needs another name). */
+    fun folderExists(context: Context, treeUri: String?, name: String): Boolean {
+        try {
+            if (!treeUri.isNullOrEmpty()) {
+                val tree = Uri.parse(treeUri)
+                if (DownloadLocations.isUsable(context, tree)) {
+                    val root = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+                    return childFolder(context, tree, root, name, create = false) != null
+                }
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+            val escaped = name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            context.contentResolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.MediaColumns._ID),
+                "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? ESCAPE '\\'",
+                arrayOf("$RELATIVE_DIR/$escaped/%"),
+                null,
+            )?.use { return it.moveToFirst() }
+        } catch (_: Exception) {
+            // cannot tell: treat the name as free
+        }
+        return false
     }
 
     private fun exportToTree(context: Context, source: File, displayName: String, tree: Uri, subFolder: String?): Exported? {
         val resolver = context.contentResolver
         return try {
             val root = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-            val inner = if (subFolder != null) childFolder(context, tree, root, subFolder) else null
+            // "Photos/2024": one folder after the other, each created when it is missing
+            var inner: Uri? = null
+            if (subFolder != null) {
+                var at = root
+                for (part in subFolder.split('/')) at = childFolder(context, tree, at, part) ?: return null
+                inner = at
+            }
             val parent = inner ?: root
             val doc = DocumentsContract.createDocument(resolver, parent, mimeFor(displayName), displayName) ?: return null
             try {
@@ -81,7 +123,7 @@ object FileExporter {
     }
 
     /** The folder [name] inside [parent] of a chosen tree: the existing one, or a new one. Null if neither works. */
-    private fun childFolder(context: Context, tree: Uri, parent: Uri, name: String): Uri? {
+    private fun childFolder(context: Context, tree: Uri, parent: Uri, name: String, create: Boolean = true): Uri? {
         val resolver = context.contentResolver
         return try {
             val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getDocumentId(parent))
@@ -98,7 +140,7 @@ object FileExporter {
                     }
                 }
             }
-            found ?: DocumentsContract.createDocument(resolver, parent, DocumentsContract.Document.MIME_TYPE_DIR, name)
+            found ?: if (create) DocumentsContract.createDocument(resolver, parent, DocumentsContract.Document.MIME_TYPE_DIR, name) else null
         } catch (_: Exception) {
             null
         }
@@ -138,13 +180,14 @@ object FileExporter {
         return Exported(uri, dir)
     }
 
-    private fun exportToDownloads(context: Context, source: File, displayName: String): Exported? {
+    private fun exportToDownloads(context: Context, source: File, displayName: String, subDir: String? = null): Exported? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         val resolver = context.contentResolver
+        val relative = if (subDir != null) "$RELATIVE_DIR/$subDir" else RELATIVE_DIR
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, displayName)
             put(MediaStore.Downloads.MIME_TYPE, mimeFor(displayName))
-            put(MediaStore.Downloads.RELATIVE_PATH, RELATIVE_DIR)
+            put(MediaStore.Downloads.RELATIVE_PATH, relative)
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
@@ -157,7 +200,7 @@ object FileExporter {
             return null
         }
         source.delete()
-        return Exported(uri, DownloadLocations.DEFAULT_LABEL)
+        return Exported(uri, if (subDir != null) "${DownloadLocations.DEFAULT_LABEL}/$subDir" else DownloadLocations.DEFAULT_LABEL)
     }
 
     fun mimeFor(name: String): String {

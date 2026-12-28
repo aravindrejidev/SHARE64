@@ -273,7 +273,7 @@ private fun OfferCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(offer.sender, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        text = "${offer.fileName} · ${offer.size}",
+                        text = if (offer.files > 0) "Folder ${offer.fileName} \u00B7 ${offer.files} files \u00B7 ${offer.size}" else "${offer.fileName} \u00B7 ${offer.size}",
                         style = MaterialTheme.typography.bodyMedium,
                         color = p.onContainer.copy(alpha = 0.78f),
                         maxLines = 2,

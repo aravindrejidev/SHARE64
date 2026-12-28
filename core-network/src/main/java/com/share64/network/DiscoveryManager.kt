@@ -272,6 +272,7 @@ class DiscoveryManager(
                     protocolVersion = txt.version,
                     reachable = true,
                     lastSeenMs = System.currentTimeMillis(),
+                    caps = txt.caps,
                 ),
             )
         }

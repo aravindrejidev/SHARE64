@@ -306,10 +306,11 @@ fun TvHomeScreen(vm: TvViewModel) {
                         modifier = Modifier.size(34.dp),
                     )
                 }
-                Text("Incoming file", style = MaterialTheme.typography.headlineMedium)
+                Text(if (offer.files > 0) "Incoming folder" else "Incoming file", style = MaterialTheme.typography.headlineMedium)
             }
             Text(
-                "${offer.sender} wants to send you “${offer.fileName}” (${offer.size}).",
+                if (offer.files > 0) "${offer.sender} wants to send you the folder “${offer.fileName}” (${offer.files} files, ${offer.size})."
+                else "${offer.sender} wants to send you “${offer.fileName}” (${offer.size}).",
                 style = MaterialTheme.typography.titleMedium,
             )
             Text(
@@ -366,6 +367,7 @@ fun TvHomeScreen(vm: TvViewModel) {
                     else -> if (n == 1) "Share 1 file" else "Share $n files"
                 }
             },
+            onConfirmFolder = if (sending) ({ folder: java.io.File -> pickPurpose = null; vm.onFolderChosen(folder) }) else null,
             onConfirm = { files ->
                 pickPurpose = null
                 if (sending) vm.onFilesChosen(files) else vm.startWebShare(files) { ok -> showWeb = ok }

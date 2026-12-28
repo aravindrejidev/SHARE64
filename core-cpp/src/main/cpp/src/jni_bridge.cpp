@@ -123,7 +123,7 @@ class JniSink : public s64::EventSink {
     owner_ = env->NewGlobalRef(owner);
     jclass cls = env->GetObjectClass(owner);
     method_ = env->GetMethodID(cls, "onNativeEvent",
-                               "(IJIIIJJJJLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V");
+                               "(IJIIIJJJJLjava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;)V");
     env->DeleteLocalRef(cls);
   }
   void release(JNIEnv* env) {
@@ -137,15 +137,17 @@ class JniSink : public s64::EventSink {
     jstring jname = e.name.empty() ? nullptr : from_utf8(env, e.name);
     jstring jmsg = e.message.empty() ? nullptr : from_utf8(env, e.message);
     jstring jpeer = e.peer_id.empty() ? nullptr : from_utf8(env, e.peer_id);
+    jstring jgroup = e.group.empty() ? nullptr : from_utf8(env, e.group);
     env->CallVoidMethod(owner_, method_, static_cast<jint>(e.kind), static_cast<jlong>(e.transfer_id),
                         static_cast<jint>(e.dir), static_cast<jint>(e.err), static_cast<jint>(e.attempt),
                         static_cast<jlong>(e.total), static_cast<jlong>(e.done),
                         static_cast<jlong>(e.verified), static_cast<jlong>(e.bps), jname, jmsg, jpeer,
-                        static_cast<jboolean>(e.trusted ? JNI_TRUE : JNI_FALSE));
+                        static_cast<jboolean>(e.trusted ? JNI_TRUE : JNI_FALSE), jgroup);
     if (env->ExceptionCheck()) env->ExceptionClear();  // a listener bug must never kill a worker thread
     if (jname) env->DeleteLocalRef(jname);
     if (jmsg) env->DeleteLocalRef(jmsg);
     if (jpeer) env->DeleteLocalRef(jpeer);
+    if (jgroup) env->DeleteLocalRef(jgroup);
   }
 
  private:
@@ -159,6 +161,18 @@ struct Handle {
 };
 
 Handle* H(jlong h) { return reinterpret_cast<Handle*>(h); }
+
+// id 0 = a single file (the strings may then be null).
+s64::GroupInfo make_group(JNIEnv* env, jlong id, jint files, jlong bytes, jstring name, jstring rel_dir) {
+  s64::GroupInfo g;
+  if (id == 0) return g;
+  g.id = static_cast<uint64_t>(id);
+  g.files = files > 0 ? static_cast<uint32_t>(files) : 0;
+  g.bytes = bytes > 0 ? static_cast<uint64_t>(bytes) : 0;
+  g.name = name ? to_utf8(env, name) : std::string();
+  g.rel_dir = rel_dir ? to_utf8(env, rel_dir) : std::string();
+  return g;
+}
 
 std::string to_bytes(JNIEnv* env, jbyteArray a) {
   std::string out;
@@ -247,19 +261,23 @@ JNIEXPORT void JNICALL Java_com_share64_core_TransferEngine_nativeStopReceiver(J
 }
 
 JNIEXPORT jlong JNICALL Java_com_share64_core_TransferEngine_nativeSendFile(
-    JNIEnv* env, jobject, jlong handle, jstring host, jint port, jstring path, jstring name, jstring peer) {
+    JNIEnv* env, jobject, jlong handle, jstring host, jint port, jstring path, jstring name, jstring peer,
+    jlong group_id, jint group_files, jlong group_bytes, jstring group_name, jstring rel_dir) {
   Handle* h = H(handle);
   if (!h) return 0;
   return static_cast<jlong>(h->engine->send_file(to_utf8(env, host), static_cast<uint16_t>(port),
-                                                 to_utf8(env, path), to_utf8(env, name), to_utf8(env, peer)));
+                                                 to_utf8(env, path), to_utf8(env, name), to_utf8(env, peer),
+                                                 make_group(env, group_id, group_files, group_bytes, group_name, rel_dir)));
 }
 
 JNIEXPORT jlong JNICALL Java_com_share64_core_TransferEngine_nativeSendFd(
-    JNIEnv* env, jobject, jlong handle, jstring host, jint port, jint fd, jstring name, jstring peer) {
+    JNIEnv* env, jobject, jlong handle, jstring host, jint port, jint fd, jstring name, jstring peer,
+    jlong group_id, jint group_files, jlong group_bytes, jstring group_name, jstring rel_dir) {
   Handle* h = H(handle);
   if (!h) return 0;
   return static_cast<jlong>(h->engine->send_fd(to_utf8(env, host), static_cast<uint16_t>(port), fd,
-                                               to_utf8(env, name), to_utf8(env, peer)));
+                                               to_utf8(env, name), to_utf8(env, peer),
+                                               make_group(env, group_id, group_files, group_bytes, group_name, rel_dir)));
 }
 
 JNIEXPORT void JNICALL Java_com_share64_core_TransferEngine_nativeRespond(JNIEnv*, jobject, jlong handle,

@@ -21,7 +21,7 @@ object SpaceCheck {
     data class Shortage(val needed: Long, val free: Long)
 
     /** One offer to check: the transfer [id] (it names the partial file of a resumed transfer) and its [size]. */
-    data class Offer(val id: Long, val size: Long)
+    data class Offer(val id: Long, val size: Long, val files: Int = 1)
 
     private const val CHUNK = 2L * 1024 * 1024
     private const val META_HEADER = 64L
@@ -43,9 +43,10 @@ object SpaceCheck {
      * Null when the file fits, or when we cannot tell ([free] < 0). [reserved] is true for a resumed transfer:
      * its partial file already holds the full size, so nothing more is needed.
      */
-    fun shortage(size: Long, free: Long, reserved: Boolean): Shortage? {
+    fun shortage(size: Long, free: Long, reserved: Boolean, files: Int = 1): Shortage? {
         if (free < 0L || reserved) return null
-        val needed = bytesNeeded(size)
+        // a folder: every file also has its own resume header
+        val needed = bytesNeeded(size) + (files - 1).coerceAtLeast(0) * META_HEADER
         return if (free < needed) Shortage(needed, free) else null
     }
 
@@ -71,15 +72,15 @@ object SpaceCheck {
         val out = HashMap<Long, Shortage>()
         for (o in offers) {
             val part = partFile(dir, o.id)
-            val reserved = part.isFile && part.length() == o.size
-            shortage(o.size, free, reserved)?.let { out[o.id] = it }
+            val reserved = o.files <= 1 && part.isFile && part.length() == o.size
+            shortage(o.size, free, reserved, o.files)?.let { out[o.id] = it }
         }
         return out
     }
 
     /** The shortage of a single offer, or null. For places that look once (the notification). */
-    fun shortageOf(context: Context, id: Long, size: Long): Shortage? =
-        shortages(receiveDir(context), listOf(Offer(id, size)))[id]
+    fun shortageOf(context: Context, id: Long, size: Long, files: Int = 1): Shortage? =
+        shortages(receiveDir(context), listOf(Offer(id, size, files)))[id]
 
     /** Re-checks every couple of seconds, so a card turns normal again once the person frees some space. */
     fun watch(context: Context, offers: List<Offer>): Flow<Map<Long, Shortage>> {

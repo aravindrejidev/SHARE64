@@ -8,9 +8,16 @@ import androidx.lifecycle.viewModelScope
 import com.share64.app.core.AppSettings
 import com.share64.app.core.DebugReports
 import com.share64.app.core.FileExporter
+import com.share64.app.core.FolderActivity
+import com.share64.app.core.FolderScanner
+import com.share64.app.core.FolderSender
+import com.share64.app.core.TooManyFilesException
 import com.share64.app.core.Formatting
 import com.share64.app.core.OutgoingFile
 import com.share64.app.core.OutgoingFiles
+import com.share64.core.Direction
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flow
 import com.share64.app.core.ShareRuntime
 import com.share64.app.core.ShareService
 import com.share64.app.core.SpaceCheck
@@ -63,6 +70,8 @@ data class TvOffer(
     val sizeBytes: Long = 0L,
     /** The id of the sender's identity key, for "Block this device"; null when unknown. */
     val senderId: String? = null,
+    /** Not 0: the offer is a whole folder ([fileName] is its name) with this many files. */
+    val files: Int = 0,
 )
 
 data class TvUiState(
@@ -163,9 +172,27 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    val state: StateFlow<TvUiState> = combine(nodeState, ShareRuntime.receivedUris, ShareRuntime.receivedLocations) { node, received, locations ->
+    private val folderActivity = FolderActivity()
+
+    /** Folders still being handed to the engine, and a clock so a quiet folder can turn to "stopped". */
+    private val folderTicker: Flow<Pair<Set<Long>, Long>> = combine(
+        FolderSender.running,
+        flow { while (true) { emit(System.currentTimeMillis()); delay(2_000) } },
+    ) { running, now -> running to now }
+
+    val state: StateFlow<TvUiState> = combine(
+        nodeState, ShareRuntime.receivedUris, ShareRuntime.receivedLocations, folderTicker,
+    ) { node, received, locations, folders ->
         val ordered = TransferPresenter.order(node.transfers.values)
-        val items = ordered.map { TransferPresenter.present(it, received.containsKey(it.id), savedTo = locations[it.id]) }
+        val members = node.transfers.values.filter { it.group != null }.groupBy { it.group!!.id }
+        folderActivity.retainOnly(members.keys)
+        val items = TransferPresenter.items(
+            node.transfers.values,
+            openable = { received.containsKey(it) },
+            savedTo = { locations[it] },
+            sendingFolders = folders.first,
+            idleMs = { gid -> folderActivity.idleMs(gid, FolderActivity.signature(members[gid].orEmpty())) },
+        )
         val offer = ordered.firstOrNull { it.state == TransferState.OFFERED }
         TvUiState(
             ready = node.ready,
@@ -177,15 +204,20 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
             incoming = items.filter { !it.isSend },
             outgoing = items.filter { it.isSend },
             offer = offer?.let {
-                TvOffer(
-                    it.id,
-                    if (TextNotes.isNote(it.name)) "a text message" else it.name,
-                    it.peerName ?: "another device",
-                    Formatting.bytes(it.totalBytes),
-                    it.trusted,
-                    it.totalBytes,
-                    it.peerId,
-                )
+                val g = it.group
+                if (g != null) {
+                    TvOffer(it.id, g.name, it.peerName ?: "another device", Formatting.bytes(g.bytes), it.trusted, g.bytes, it.peerId, g.files)
+                } else {
+                    TvOffer(
+                        it.id,
+                        if (TextNotes.isNote(it.name)) "a text message" else it.name,
+                        it.peerName ?: "another device",
+                        Formatting.bytes(it.totalBytes),
+                        it.trusted,
+                        it.totalBytes,
+                        it.peerId,
+                    )
+                }
             },
             qrPayload = qrPayloadFor(node),
         )
@@ -194,7 +226,7 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
     /** The waiting offer, if it will not fit in the free space (re-checked every couple of seconds). */
     @OptIn(ExperimentalCoroutinesApi::class)
     val spaceShortage: StateFlow<SpaceCheck.Shortage?> = state
-        .map { s -> s.offer?.let { SpaceCheck.Offer(it.id, it.sizeBytes) } }
+        .map { s -> s.offer?.let { SpaceCheck.Offer(it.id, it.sizeBytes, maxOf(it.files, 1)) } }
         .distinctUntilChanged()
         .flatMapLatest { offer ->
             if (offer == null) flowOf(null) else SpaceCheck.watch(appContext, listOf(offer)).map { it[offer.id] }
@@ -228,6 +260,39 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun outgoing(f: File) = OutgoingFile(Uri.fromFile(f), f.name, f.length())
+
+    /** A whole folder chosen in the in-app picker: sent with its structure to the device chosen with [chooseTarget]. */
+    fun onFolderChosen(folder: File) {
+        val target = targetPeer
+        targetPeer = null
+        if (target == null) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val scan = try {
+                FolderScanner.scan(folder)
+            } catch (e: TooManyFilesException) {
+                _messages.send("That folder has more than ${e.limit} files. Send it in parts.")
+                return@launch
+            } catch (e: Exception) {
+                _messages.send("Couldn't read that folder")
+                return@launch
+            }
+            if (scan.entries.isEmpty()) {
+                _messages.send("That folder has no files to send")
+                return@launch
+            }
+            val node = ShareRuntime.node.value
+            when {
+                node == null -> _messages.send("SHARE64 is still starting — try again in a moment")
+                !target.supportsFolders ->
+                    _messages.send("${target.displayName} has an older SHARE64. Update it there to receive folders.")
+                else -> {
+                    FolderSender.start(node, target, scan)
+                    val skipped = if (scan.skipped > 0) " (${scan.skipped} items skipped)" else ""
+                    _messages.send("Sending folder \u201C${scan.name}\u201D (${scan.entries.size} files) to ${target.displayName}$skipped")
+                }
+            }
+        }
+    }
 
     fun onFilesPicked(uris: List<Uri>) {
         val target = targetPeer
@@ -314,12 +379,22 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------------- transfer actions
 
-    fun accept(id: Long) { ShareRuntime.node.value?.accept(id) }
-    fun decline(id: Long) { ShareRuntime.node.value?.decline(id) }
+    /** Accepting a folder accepts all its files. */
+    fun accept(id: Long) {
+        val n = ShareRuntime.node.value ?: return
+        if (n.transfers.value[id]?.group != null) n.acceptFolder(id) else n.accept(id)
+    }
+
+    fun decline(id: Long) {
+        val n = ShareRuntime.node.value ?: return
+        if (n.transfers.value[id]?.group != null) n.declineFolder(id) else n.decline(id)
+    }
 
     /** Declines this offer and never shows an offer from the same device again. */
     fun blockSender(offer: TvOffer) {
-        val device = ShareRuntime.node.value?.blockSenderOf(offer.id)
+        val n = ShareRuntime.node.value
+        val isFolder = n?.transfers?.value?.get(offer.id)?.group != null
+        val device = if (isFolder) n?.blockFolderSender(offer.id) else n?.blockSenderOf(offer.id)
         postMessage(if (device != null) "Blocked ${device.name}" else "Declined")
     }
 
@@ -327,8 +402,23 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
         for (d in blocked.devices.value) blocked.remove(d.id)
         postMessage("Unblocked all devices")
     }
-    fun cancel(id: Long) { ShareRuntime.node.value?.cancel(id) }
-    fun dismiss(id: Long) { ShareRuntime.node.value?.dismiss(id) }
+    /** [id] is a transfer id, or the id of a folder row (all the files of the folder are meant then). */
+    fun cancel(id: Long) {
+        val n = ShareRuntime.node.value ?: return
+        val members = n.transfers.value.values.filter { it.group?.id == id }
+        if (members.isEmpty()) { n.cancel(id); return }
+        for (dir in members.map { it.direction }.toSet()) {
+            if (dir == Direction.SEND) FolderSender.cancel(id)
+            n.cancelFolder(id, dir)
+        }
+    }
+
+    fun dismiss(id: Long) {
+        val n = ShareRuntime.node.value ?: return
+        val members = n.transfers.value.values.filter { it.group?.id == id }
+        if (members.isEmpty()) { n.dismiss(id); return }
+        for (dir in members.map { it.direction }.toSet()) n.dismissFolder(id, dir)
+    }
 
     fun receivedUri(id: Long): Uri? = ShareRuntime.receivedUris.value[id]
 

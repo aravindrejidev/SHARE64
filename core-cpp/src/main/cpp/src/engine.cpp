@@ -69,14 +69,14 @@ void Engine::set_blocked(const std::vector<std::string>& ids) { sec_->set_blocke
 void Engine::set_pairing_secret(const std::string& secret) { sec_->set_pairing_secret(secret); }
 
 uint64_t Engine::send_file(const std::string& host, uint16_t port, const std::string& path,
-                           const std::string& display_name, const std::string& peer_key) {
+                           const std::string& display_name, const std::string& peer_key, const GroupInfo& group) {
   const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-  return send_fd(host, port, fd, display_name.empty() ? base_name(path) : display_name, peer_key);
+  return send_fd(host, port, fd, display_name.empty() ? base_name(path) : display_name, peer_key, group);
 }
 
 uint64_t Engine::send_fd(const std::string& host, uint16_t port, int fd, const std::string& display_name,
-                         const std::string& peer_key) {
-  return tx_->send(host, port, fd, display_name, peer_key);
+                         const std::string& peer_key, const GroupInfo& group) {
+  return tx_->send(host, port, fd, display_name, peer_key, group);
 }
 
 void Engine::respond(uint64_t id, bool accept) { rx_->respond(id, accept); }

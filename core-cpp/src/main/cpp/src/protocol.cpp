@@ -33,6 +33,13 @@ Err send_offer(Conn& c, const Offer& o, const std::atomic<bool>& abort) {
   w.u32(o.chunk);
   w.u64(static_cast<uint64_t>(o.mtime_ms));
   w.str(o.name);
+  if (o.group_id != 0) {
+    w.u64(o.group_id);
+    w.u32(o.group_files);
+    w.u64(o.group_bytes);
+    w.str(o.group_name);
+    w.str(o.rel_dir);
+  }
   if (!w.ok()) return Err::Internal;
   return send_frame(c, Msg::Offer, 0, w.data(), w.size(), abort);
 }
@@ -41,6 +48,7 @@ Err send_accept(Conn& c, const Accept& a, const std::atomic<bool>& abort) {
   Writer w;
   w.u64(a.id);
   w.u64(a.resume);
+  w.u32(a.caps);
   return send_frame(c, Msg::Accept, 0, w.data(), w.size(), abort);
 }
 
@@ -74,6 +82,13 @@ bool decode_offer(const uint8_t* p, size_t n, Offer& out) {
   out.chunk = r.u32();
   out.mtime_ms = static_cast<int64_t>(r.u64());
   out.name = r.str();
+  if (r.ok() && r.left() > 0) {  // a folder file: the group fields follow (a half-written trailer is an error)
+    out.group_id = r.u64();
+    out.group_files = r.u32();
+    out.group_bytes = r.u64();
+    out.group_name = r.str();
+    out.rel_dir = r.str();
+  }
   return r.ok();
 }
 
@@ -81,6 +96,7 @@ bool decode_accept(const uint8_t* p, size_t n, Accept& out) {
   Reader r(p, n);
   out.id = r.u64();
   out.resume = r.u64();
+  out.caps = r.left() >= 4 ? r.u32() : 0;  // older receivers send no capabilities
   return r.ok();
 }
 

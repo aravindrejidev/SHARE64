@@ -91,6 +91,7 @@ class Reader {
   void raw(void* out, size_t n) { take(out, n); }
   bool ok() const { return ok_; }
   bool at_end() const { return pos_ == n_; }
+  size_t left() const { return ok_ ? n_ - pos_ : 0; }
 
  private:
   void take(void* out, size_t n) {
@@ -105,8 +106,13 @@ class Reader {
 };
 
 struct Hello { uint32_t caps = 0; std::string device; };
-struct Offer { uint64_t id = 0; uint64_t size = 0; uint32_t chunk = 0; int64_t mtime_ms = 0; std::string name; };
-struct Accept { uint64_t id = 0; uint64_t resume = 0; };
+// group_id != 0: the file is part of a folder (fields appended to the offer; older receivers ignore them).
+struct Offer {
+  uint64_t id = 0; uint64_t size = 0; uint32_t chunk = 0; int64_t mtime_ms = 0; std::string name;
+  uint64_t group_id = 0; uint32_t group_files = 0; uint64_t group_bytes = 0; std::string group_name, rel_dir;
+};
+// caps: what the receiver understands (kCapFolders). Older receivers send none.
+struct Accept { uint64_t id = 0; uint64_t resume = 0; uint32_t caps = 0; };
 struct Fault { Err code = Err::Rejected; std::string msg; };
 
 Err send_frame(Conn& c, Msg type, uint32_t aux, const uint8_t* payload, uint32_t len,

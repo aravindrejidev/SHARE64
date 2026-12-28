@@ -12,14 +12,22 @@ object PeerTxt {
     private const val K_NAME = "n"
     private const val K_TYPE = "t"
     private const val K_VER = "v"
+    private const val K_CAPS = "c"
 
-    data class Decoded(val id: String, val name: String, val type: DeviceType, val version: Int)
+    /** This device can receive folders (the files keep their folder structure). */
+    const val CAP_FOLDERS = 1
+
+    /** What this version can do; announced in the TXT record so senders know before they offer anything. */
+    const val LOCAL_CAPS = CAP_FOLDERS
+
+    data class Decoded(val id: String, val name: String, val type: DeviceType, val version: Int, val caps: Int = 0)
 
     fun encode(d: LocalDevice): Map<String, String> = linkedMapOf(
         K_ID to d.id,
         K_NAME to truncateUtf8(sanitizeName(d.displayName), MAX_NAME_BYTES),
         K_TYPE to d.type.wire,
         K_VER to PROTOCOL_VERSION.toString(),
+        K_CAPS to LOCAL_CAPS.toString(),
     )
 
     /** Returns null for anything that is not a well-formed SHARE64 record. */
@@ -35,6 +43,7 @@ object PeerTxt {
             name = sanitizeName(attrs[K_NAME].orEmpty()),
             type = DeviceType.fromWire(attrs[K_TYPE]),
             version = version,
+            caps = attrs[K_CAPS]?.toIntOrNull()?.takeIf { it >= 0 } ?: 0, // an older SHARE64 sends none
         )
     }
 

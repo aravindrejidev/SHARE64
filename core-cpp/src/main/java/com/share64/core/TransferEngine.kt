@@ -86,6 +86,9 @@ class TransferEngine(
     /** Devices that scanned our pairing code and proved it (they are already trusted by the engine). */
     val paired: SharedFlow<PairedPeer> = _paired.asSharedFlow()
 
+    /** Send-side folder membership by transfer id (see [rememberSendGroup]). */
+    private val sendGroups = java.util.concurrent.ConcurrentHashMap<Long, GroupInfo>()
+
     private val _transfers = MutableStateFlow<Map<Long, TransferSnapshot>>(emptyMap())
     val transfers: StateFlow<Map<Long, TransferSnapshot>> = _transfers.asStateFlow()
 
@@ -147,7 +150,17 @@ class TransferEngine(
         file: File,
         peerKey: String = host,
         displayName: String = file.name,
-    ): Long = ifOpen(0L) { nativeSendFile(handle, host, port, file.absolutePath, displayName, peerKey) }
+        group: GroupInfo? = null,
+    ): Long {
+        val id = ifOpen(0L) {
+            nativeSendFile(
+                handle, host, port, file.absolutePath, displayName, peerKey,
+                group?.id ?: 0L, group?.files ?: 0, group?.bytes ?: 0L, group?.name, group?.relDir,
+            )
+        }
+        rememberSendGroup(id, group)
+        return id
+    }
 
     /** For content:// sources. The engine takes ownership of the descriptor and closes it. */
     fun sendDescriptor(
@@ -156,10 +169,30 @@ class TransferEngine(
         descriptor: ParcelFileDescriptor,
         displayName: String,
         peerKey: String = host,
+        group: GroupInfo? = null,
     ): Long {
-        val id = ifOpen(0L) { nativeSendFd(handle, host, port, descriptor.detachFd(), displayName, peerKey) }
+        val id = ifOpen(0L) {
+            nativeSendFd(
+                handle, host, port, descriptor.detachFd(), displayName, peerKey,
+                group?.id ?: 0L, group?.files ?: 0, group?.bytes ?: 0L, group?.name, group?.relDir,
+            )
+        }
         if (id == 0L && closed.get()) runCatching { descriptor.close() } // engine gone: do not leak the fd
+        rememberSendGroup(id, group)
         return id
+    }
+
+    /**
+     * The engine reports nothing about folders for files we send (we know them), so the group is attached here.
+     * Events of the transfer may already have arrived before the id was returned: the snapshot is patched too.
+     */
+    private fun rememberSendGroup(id: Long, group: GroupInfo?) {
+        if (id == 0L || group == null) return
+        sendGroups[id] = group
+        _transfers.update { m ->
+            val t = m[id]
+            if (t != null && t.group == null) m + (id to t.copy(group = group)) else m
+        }
     }
 
     // The UI can race a shutting-down service: once the engine is closed these are harmless no-ops.
@@ -190,7 +223,10 @@ class TransferEngine(
     fun dismiss(transferId: Long) {
         _transfers.update { m ->
             val t = m[transferId]
-            if (t != null && t.state.isTerminal) m - transferId else m
+            if (t != null && t.state.isTerminal) {
+                sendGroups.remove(transferId)
+                m - transferId
+            } else m
         }
     }
 
@@ -213,7 +249,7 @@ class TransferEngine(
     private fun onNativeEvent(
         kind: Int, id: Long, dir: Int, err: Int, attempt: Int,
         total: Long, done: Long, verified: Long, bps: Long,
-        name: String?, message: String?, peerId: String?, trusted: Boolean,
+        name: String?, message: String?, peerId: String?, trusted: Boolean, group: String?,
     ) {
         val ev = TransferEvent(
             kind = EventKind.entries.getOrElse(kind) { EventKind.PROGRESS },
@@ -229,6 +265,7 @@ class TransferEngine(
             message = message.orEmpty(),
             peerId = peerId.orEmpty(),
             trusted = trusted,
+            group = GroupInfo.parse(group),
         )
         reduce(ev)
         _events.tryEmit(ev)
@@ -285,6 +322,7 @@ class TransferEngine(
                 peerName = if (carriesPeer && ev.message.isNotEmpty()) ev.message else old?.peerName,
                 peerId = if (carriesPeer && ev.peerId.isNotEmpty()) ev.peerId else old?.peerId,
                 trusted = if (carriesPeer) ev.trusted else old?.trusted ?: false,
+                group = ev.group ?: old?.group ?: sendGroups[ev.transferId],
             )
             map + (ev.transferId to snap)
         }
@@ -300,8 +338,15 @@ class TransferEngine(
     private external fun nativeDestroy(handle: Long)
     private external fun nativeStartReceiver(handle: Long, dir: String, port: Int): Int
     private external fun nativeStopReceiver(handle: Long)
-    private external fun nativeSendFile(handle: Long, host: String, port: Int, path: String, name: String, peer: String): Long
-    private external fun nativeSendFd(handle: Long, host: String, port: Int, fd: Int, name: String, peer: String): Long
+    private external fun nativeSendFile(
+        handle: Long, host: String, port: Int, path: String, name: String, peer: String,
+        groupId: Long, groupFiles: Int, groupBytes: Long, groupName: String?, relDir: String?,
+    ): Long
+
+    private external fun nativeSendFd(
+        handle: Long, host: String, port: Int, fd: Int, name: String, peer: String,
+        groupId: Long, groupFiles: Int, groupBytes: Long, groupName: String?, relDir: String?,
+    ): Long
     private external fun nativeRespond(handle: Long, id: Long, accept: Boolean)
     private external fun nativeCancel(handle: Long, id: Long)
     private external fun nativeNetworkChanged(handle: Long, up: Boolean, dropConnections: Boolean)

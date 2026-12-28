@@ -100,6 +100,11 @@ Err run_send_attempt(SendJob& job) {
   off.chunk = cfg.chunk_size;
   off.mtime_ms = job.mtime_ms;
   off.name = job.name;
+  off.group_id = job.group.id;
+  off.group_files = job.group.files;
+  off.group_bytes = job.group.bytes;
+  off.group_name = job.group.name;
+  off.rel_dir = job.group.rel_dir;
   if ((e = proto::send_offer(conn, off, ab)) != Err::Ok) return bail(e);
 
   net::set_recv_timeout(fd, cfg.offer_timeout_ms + 5000);  // a human may be deciding
@@ -108,6 +113,11 @@ Err run_send_attempt(SendJob& job) {
   if (e != Err::Ok) return bail(e);
   proto::Accept acc;
   if (!proto::decode_accept(cbuf, h.length, acc) || acc.id != job.id) return bail(Err::Protocol);
+  if (job.group.id != 0 && (acc.caps & kCapFolders) == 0) {
+    // An older SHARE64 would drop the folder structure and mix the files together: stop before any data moves.
+    proto::send_fault(conn, proto::Msg::Error, Err::Version, "cannot receive folders", ab);
+    return bail(Err::Version);
+  }
 
   const uint64_t chunk = cfg.chunk_size;
   const uint64_t total = (job.size + chunk - 1) / chunk;
@@ -218,7 +228,7 @@ Err run_send_attempt(SendJob& job) {
 }
 
 uint64_t Sender::send(const std::string& host, uint16_t port, int file_fd, const std::string& name,
-                      const std::string& peer_key) {
+                      const std::string& peer_key, const GroupInfo& group) {
   reap();
   auto fail_now = [&](Err e, const char* msg) -> uint64_t {
     if (file_fd >= 0) ::close(file_fd);
@@ -233,12 +243,17 @@ uint64_t Sender::send(const std::string& host, uint16_t port, int file_fd, const
     return fail_now(Err::NotFound, "not a readable regular file");
   }
   if (name.empty()) return fail_now(Err::BadName, "empty file name");
+  if (name.size() > 255) return fail_now(Err::BadName, "file name too long");
+  if (group.id != 0 && (group.name.empty() || group.name.size() > 200 || group.rel_dir.size() > 1000)) {
+    return fail_now(Err::BadName, "folder path too long");
+  }
 
   auto job = std::make_unique<SendJob>();
   job->host = host;
   job->port = port;
   job->name = name;
   job->peer_key = peer_key.empty() ? host : peer_key;
+  job->group = group;
   job->file_fd = file_fd;
   job->size = static_cast<uint64_t>(st.st_size);
   job->mtime_ms = static_cast<int64_t>(st.st_mtim.tv_sec) * 1000 + st.st_mtim.tv_nsec / 1000000;
@@ -248,6 +263,12 @@ uint64_t Sender::send(const std::string& host, uint16_t port, int file_fd, const
 
   // Deterministic id: the same file to the same peer resumes even after an app restart.
   std::string key = name;
+  if (group.id != 0) {  // two files of one folder may share a name, size and time: the folder path tells them apart
+    key.push_back('\1');
+    key += group.name;
+    key.push_back('/');
+    key += group.rel_dir;
+  }
   key.push_back('\0');
   key += std::to_string(job->size);
   key.push_back('\0');

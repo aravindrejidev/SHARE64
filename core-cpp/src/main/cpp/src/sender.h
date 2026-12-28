@@ -19,6 +19,7 @@ struct SendJob {
   std::string host;  // guarded by addr_mu (update_peer can change it between attempts)
   std::string name;
   std::string peer_key;
+  GroupInfo group;  // id 0: a single file
   uint16_t port = 0;
   std::mutex addr_mu;
   std::atomic<uint32_t> kick{0};       // bumped to cut a retry back-off short
@@ -47,7 +48,7 @@ class Sender {
 
   // Takes ownership of file_fd. Returns the (deterministic) transfer id, or 0 on immediate failure.
   uint64_t send(const std::string& host, uint16_t port, int file_fd, const std::string& name,
-                const std::string& peer_key);
+                const std::string& peer_key, const GroupInfo& group = GroupInfo());
   void cancel(uint64_t id);
   void cancel_all();  // cancels and joins everything
   // See Engine::network_changed / Engine::update_peer_address.

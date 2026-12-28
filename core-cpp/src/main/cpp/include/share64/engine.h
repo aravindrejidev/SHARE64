@@ -29,11 +29,13 @@ class Engine {
 
   // Sender. Returns the transfer id, or 0 on immediate failure (a Failed event is emitted).
   // peer_key: stable id of the target device (e.g. NSD service name) so resume survives IP changes.
+  // group: set (id != 0) for a file of a folder; see GroupInfo.
   uint64_t send_file(const std::string& host, uint16_t port, const std::string& path,
-                     const std::string& display_name, const std::string& peer_key);
+                     const std::string& display_name, const std::string& peer_key,
+                     const GroupInfo& group = GroupInfo());
   // Takes ownership of fd (e.g. ParcelFileDescriptor.detachFd()).
   uint64_t send_fd(const std::string& host, uint16_t port, int fd, const std::string& display_name,
-                   const std::string& peer_key);
+                   const std::string& peer_key, const GroupInfo& group = GroupInfo());
 
   void respond(uint64_t id, bool accept);  // answer an IncomingOffer
   void cancel(uint64_t id);                // works for both directions

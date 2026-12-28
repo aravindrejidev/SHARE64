@@ -1,5 +1,6 @@
 // Host-side test suite for the SHARE64 engine: loopback transfers with fault injection.
 //   cmake -S core-cpp/src/main/cpp -B build && cmake --build build && ./build/share64_host_test
+#include <algorithm>
 #include <arpa/inet.h>
 #include <poll.h>
 #include <netinet/in.h>
@@ -1095,6 +1096,164 @@ static void test_blocked_device_is_refused() {
   CHECK(ss3.wait(EventKind::Completed, 10000), "after unblocking, the device can send");
 }
 
+static bool wait_count(Sink& sink, EventKind k, size_t n, int ms) {
+  const int64_t end = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::steady_clock::now().time_since_epoch()).count() + ms;
+  while (true) {
+    if (sink.count(k) >= n) return true;
+    const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (now >= end) return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+}
+
+static void test_folder_group() {
+  std::printf("[folder] files of one folder arrive as separate transfers that carry their folder; same-named files do not collide\n");
+  Sink rs, ss;
+  Engine rx(test_cfg("receiver", false), &rs);  // manual accept: the group shows up in the offer events
+  Engine tx(test_cfg("sender", false), &ss);
+  uint16_t port = 0;
+  CHECK(rx.start_receiver(make_dir(), 0, &port) == Err::Ok, "start");
+  const std::string src = make_dir() + "/a.bin";
+  make_file(src, 70 * 1024, 11);  // the very same file (name, size, time) goes to three places below
+
+  GroupInfo g1;
+  g1.id = 7; g1.files = 3; g1.bytes = 3 * 70 * 1024; g1.name = "Photos"; g1.rel_dir = "2024/trip";
+  GroupInfo g2 = g1;
+  g2.rel_dir = "2023";
+  GroupInfo g3 = g1;
+  g3.rel_dir = "";  // the top level of the folder
+  const uint64_t i1 = tx.send_file("127.0.0.1", port, src, "a.bin", rx.device_id(), g1);
+  const uint64_t i2 = tx.send_file("127.0.0.1", port, src, "a.bin", rx.device_id(), g2);
+  const uint64_t i3 = tx.send_file("127.0.0.1", port, src, "a.bin", rx.device_id(), g3);
+  CHECK(i1 != 0 && i2 != 0 && i3 != 0, "all three accepted for sending");
+  CHECK(i1 != i2 && i2 != i3 && i1 != i3, "files with the same name in different folders must get different transfer ids");
+  CHECK(wait_count(rs, EventKind::IncomingOffer, 3, 8000), "three offers");
+
+  std::vector<std::string> groups;
+  {
+    std::lock_guard<std::mutex> g(rs.m);
+    for (auto& e : rs.ev) if (e.kind == EventKind::IncomingOffer) groups.push_back(e.group);
+  }
+  const std::string us(1, '\x1f');
+  const std::string total = std::to_string(3 * 70 * 1024);
+  const std::string want1 = "7" + us + "3" + us + total + us + "Photos" + us + "2024/trip";
+  const std::string want2 = "7" + us + "3" + us + total + us + "Photos" + us + "2023";
+  const std::string want3 = "7" + us + "3" + us + total + us + "Photos" + us;
+  CHECK(std::count(groups.begin(), groups.end(), want1) == 1, "offer 1 group: %s", groups.empty() ? "-" : groups[0].c_str());
+  CHECK(std::count(groups.begin(), groups.end(), want2) == 1, "offer 2 group");
+  CHECK(std::count(groups.begin(), groups.end(), want3) == 1, "offer 3 group (top level)");
+
+  rx.respond(i1, true);
+  rx.respond(i2, true);
+  rx.respond(i3, true);
+  CHECK(wait_count(ss, EventKind::Completed, 3, 15000), "all three complete on the sender");
+  CHECK(wait_count(rs, EventKind::Completed, 3, 15000), "all three complete on the receiver");
+  {
+    std::lock_guard<std::mutex> g(rs.m);
+    for (auto& e : rs.ev) if (e.kind == EventKind::Started || e.kind == EventKind::Completed) {
+      CHECK(!e.group.empty(), "Started and Completed carry the group too (needed when files are accepted automatically)");
+    }
+  }
+
+  // a plain file has no group
+  Sink rs2, ss2;
+  Engine rx2(test_cfg("receiver2", true), &rs2);
+  Engine tx2(test_cfg("sender2", true), &ss2);
+  uint16_t port2 = 0;
+  CHECK(rx2.start_receiver(make_dir(), 0, &port2) == Err::Ok, "start2");
+  CHECK(tx2.send_file("127.0.0.1", port2, src, "a.bin", rx2.device_id()) != 0, "send plain");
+  CHECK(ss2.wait(EventKind::Completed, 10000), "plain completes");
+  {
+    std::lock_guard<std::mutex> g(rs2.m);
+    for (auto& e : rs2.ev) CHECK(e.group.empty(), "a single file must not carry a group");
+  }
+}
+
+static void test_folder_hostile_paths() {
+  std::printf("[folder] hostile folder paths are refused before anything reaches the app\n");
+  Sink rs, ss;
+  Engine rx(test_cfg("receiver", true), &rs);  // auto-accept: only validation can stop them
+  Engine tx(test_cfg("sender", true), &ss);
+  uint16_t port = 0;
+  CHECK(rx.start_receiver(make_dir(), 0, &port) == Err::Ok, "start");
+  const std::string src = make_dir() + "/x.bin";
+  make_file(src, 10 * 1024, 5);
+
+  std::vector<std::string> bad = {
+      "..", "../x", "a/../b", "a/..", "/abs", "a//b", "a/", "/", ".", "a/./b", "a\\b", "..\\x", "C:\\dir",
+      std::string("a\0b", 3), "a\nb", std::string("a/") + std::string(1100, 'z'), "...",
+  };
+  std::string deep;
+  for (int i = 0; i < 30; ++i) deep += (i ? "/d" : "d");
+  bad.push_back(deep);
+  int n = 0;
+  for (const auto& rel : bad) {
+    GroupInfo g;
+    g.id = 100 + n; g.files = 1; g.bytes = 10 * 1024; g.name = "F"; g.rel_dir = rel;
+    ++n;
+    // the sender may refuse the over-long ones itself (returns 0); the others are refused by the receiver
+    tx.send_file("127.0.0.1", port, src, "x.bin", rx.device_id(), g);
+  }
+  CHECK(wait_count(ss, EventKind::Failed, bad.size(), 20000), "every hostile path ends as a failed send");
+  {
+    std::lock_guard<std::mutex> g(ss.m);
+    for (auto& e : ss.ev) if (e.kind == EventKind::Failed) CHECK(e.err == Err::BadName, "expected BadName, got %s", err_name(e.err));
+  }
+  CHECK(rs.count(EventKind::IncomingOffer) == 0 && rs.count(EventKind::Started) == 0 && rs.count(EventKind::Completed) == 0,
+        "nothing from a hostile path may reach the app");
+
+  // a bad folder name, and a folder with no files, are refused too
+  GroupInfo noname; noname.id = 900; noname.files = 1; noname.bytes = 1; noname.name = "..";
+  tx.send_file("127.0.0.1", port, src, "x.bin", rx.device_id(), noname);
+  GroupInfo nofiles; nofiles.id = 901; nofiles.files = 0; nofiles.bytes = 1; nofiles.name = "F";
+  tx.send_file("127.0.0.1", port, src, "x.bin", rx.device_id(), nofiles);
+  CHECK(wait_count(ss, EventKind::Failed, bad.size() + 2, 15000), "bad folder name / empty folder refused");
+  CHECK(rs.count(EventKind::Started) == 0, "still nothing started");
+
+  // good nested paths pass (cleaned part by part)
+  GroupInfo ok; ok.id = 950; ok.files = 1; ok.bytes = 10 * 1024; ok.name = "Good folder"; ok.rel_dir = "a b/c.d/e";
+  CHECK(tx.send_file("127.0.0.1", port, src, "x.bin", rx.device_id(), ok) != 0, "good send");
+  CHECK(ss.wait(EventKind::Completed, 10000), "a clean nested path is accepted");
+}
+
+static void test_folder_protocol_compat() {
+  std::printf("[folder] offers and accepts stay readable both ways (old receivers ignore the folder fields)\n");
+  using namespace proto;
+  {
+    Writer w;
+    w.u64(5); w.u64(1000); w.u32(65536); w.u64(123); w.str("f.txt");
+    Offer o;
+    CHECK(decode_offer(w.data(), w.size(), o), "old-style offer decodes");
+    CHECK(o.group_id == 0 && o.name == "f.txt", "no group");
+  }
+  {
+    Writer w;
+    w.u64(5); w.u64(1000); w.u32(65536); w.u64(123); w.str("f.txt");
+    w.u64(9); w.u32(4); w.u64(4000); w.str("Dir"); w.str("a/b");
+    Offer o;
+    CHECK(decode_offer(w.data(), w.size(), o), "new-style offer decodes");
+    CHECK(o.group_id == 9 && o.group_files == 4 && o.group_bytes == 4000 && o.group_name == "Dir" && o.rel_dir == "a/b", "fields");
+  }
+  {
+    Writer w;
+    w.u64(5); w.u64(1000); w.u32(65536); w.u64(123); w.str("f.txt");
+    w.u64(9); w.u32(4);
+    Offer o;
+    CHECK(!decode_offer(w.data(), w.size(), o), "truncated trailer is rejected");
+  }
+  {
+    Writer w;
+    w.u64(5); w.u64(2);
+    Accept a;
+    CHECK(decode_accept(w.data(), w.size(), a) && a.caps == 0, "old accept: no capabilities");
+    Writer w2;
+    w2.u64(5); w2.u64(2); w2.u32(kCapFolders);
+    CHECK(decode_accept(w2.data(), w2.size(), a) && (a.caps & kCapFolders), "new accept: folders");
+  }
+}
+
 int main() {
   test_sha();
   test_basic_sizes();
@@ -1118,6 +1277,9 @@ int main() {
   test_v1_peer_is_told_to_update();
   test_garbage_and_truncated_handshakes();
   test_blocked_device_is_refused();
+  test_folder_protocol_compat();
+  test_folder_group();
+  test_folder_hostile_paths();
   std::printf(g_fail ? "\n%d CHECK(S) FAILED\n" : "\nALL PASSED\n", g_fail);
   return g_fail ? 1 : 0;
 }
